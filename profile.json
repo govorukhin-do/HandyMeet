@@ -1,0 +1,28 @@
+{
+  "settings": {
+    "app_language": "ru",
+    "onboarding_completed": true,
+    "spoken_languages": [
+      "ru",
+      "en"
+    ],
+    "selected_model": "handy-computer/gigaam-v4-e2e-rnnt-gguf/gigaam-v4-e2e-rnnt-Q8_0.gguf",
+    "selected_language": "auto",
+    "transcribe_accelerator": "cpu",
+    "update_checks_enabled": false,
+    "show_whats_new_on_update": false,
+    "whats_new_last_seen_version": "0.10.3",
+    "shortcut_activation": "push_to_talk",
+    "bindings": {
+      "transcribe": {
+        "id": "transcribe",
+        "name": "Transcribe",
+        "description": "Диктовка со вставкой",
+        "default_binding": "ctrl+space",
+        "current_binding": "shift_left+space"
+      }
+    },
+    "autostart_enabled": false,
+    "always_on_microphone": false
+  }
+}

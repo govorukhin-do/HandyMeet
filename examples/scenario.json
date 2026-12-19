@@ -1,0 +1,35 @@
+{
+  "id": "demo-sla",
+  "name": "SLA и вопрос",
+  "source": "both",
+  "contextSeconds": 0,
+  "steps": [
+    {
+      "id": "meaning",
+      "name": "Объяснение",
+      "kind": "webhook",
+      "url": "http://127.0.0.1:8765/meaning",
+      "dependsOn": [],
+      "show": false
+    },
+    {
+      "id": "ask",
+      "name": "Вопрос",
+      "kind": "webhook",
+      "url": "http://127.0.0.1:8765/ask",
+      "dependsOn": [],
+      "show": false
+    },
+    {
+      "id": "card",
+      "name": "Карточка",
+      "kind": "webhook",
+      "url": "http://127.0.0.1:8765/card",
+      "dependsOn": [
+        "meaning",
+        "ask"
+      ],
+      "show": true
+    }
+  ]
+}

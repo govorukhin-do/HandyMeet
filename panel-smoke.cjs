@@ -1,0 +1,923 @@
+// Headless React smoke test. Provide jsdom via NODE_PATH. No Tauri process, hardware, or network.
+const { JSDOM } = require("jsdom");
+const assert = require("node:assert/strict");
+const esbuild = require("./app/node_modules/esbuild");
+const { window } = new JSDOM('<div id="root"></div>', {
+  url: "http://localhost/",
+});
+Object.assign(globalThis, {
+  window,
+  document: window.document,
+  localStorage: window.localStorage,
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+const state = (globalThis.sim = {
+  hidden: 0,
+  starts: 0,
+  ends: 0,
+  journal: [],
+  listeners: new Set(),
+});
+(async () => {
+  const result = await esbuild.build({
+    absWorkingDir: require("node:path").join(__dirname, "app"),
+    stdin: {
+      contents: `
+    export {MeetingPanel} from './src/components/meetings/MeetingPanel';
+    export {act,createElement} from 'react';
+    export {createRoot} from 'react-dom/client';
+  `,
+      resolveDir: require("node:path").join(__dirname, "app"),
+    },
+    jsx: "automatic",
+    bundle: true,
+    platform: "node",
+    write: false,
+    format: "cjs",
+    loader: { ".css": "empty" },
+    plugins: [
+      {
+        name: "simulate",
+        setup(b) {
+          b.onResolve(
+            { filter: /^(@tauri-apps\/|@\/bindings|react-i18next)/ },
+            (args) => ({ path: args.path, namespace: "fake" }),
+          );
+          b.onLoad({ filter: /.*/, namespace: "fake" }, () => ({
+            contents: `
+      const sim=globalThis.sim;
+      const t=k=>k;
+      export const useTranslation=()=>({t,i18n:{language:'ru'}});
+      export class LogicalSize {constructor(width,height){Object.assign(this,{width,height})}}
+      export class PhysicalPosition {constructor(x,y){Object.assign(this,{x,y})}}
+      sim.size=new LogicalSize(470,624);
+      sim.position=new PhysicalPosition(1040,18);
+      export const getCurrentWindow=()=>({
+        hide:async()=>sim.hidden++,
+        minimize:async()=>{sim.minimized=true; sim.notice("minimized");},
+        isVisible:async()=>!sim.hidden, isMinimized:async()=>!!sim.minimized,
+        isFocused:async()=>!!sim.focused, setFocus:async()=>{sim.focused=true;},
+        setAlwaysOnTop:async value=>{sim.top=value},
+        isMaximized:async()=>!!sim.max,
+        maximize:async()=>{sim.max=true},unmaximize:async()=>{sim.max=false},
+        innerSize:async()=>sim.size,outerPosition:async()=>sim.position,
+        scaleFactor:async()=>1,
+        setSizeConstraints:async limits=>{sim.limits=limits},
+        setSize:async size=>{if(sim.refuseShrink && size.height===56)throw Error("resize blocked");sim.size=size},
+        setPosition:async pos=>{sim.position=pos}
+      });
+      const ok=data=>({status:'ok',data});
+      export const commands={
+        listMeetings:async()=>ok([{id:7,status:'done',title:'Архивный пример',started_at:2000,ended_at:6000,utterance_count:1}]),getMeeting:async id=>ok({id,title:'Архивный пример',status:'done',speakers:[],utterances:[],notes:{summary:'Готово',tasks:[],agreements:[],decisions:[],action_items:[]}}), getActiveMeeting:async()=>{await new Promise(done=>sim.initialized=done);return ok(null)}, getMeetingYourName:async()=>ok('Me'),
+        listSystemAudioDevices:async()=>ok([]),setMeetingYourName:async()=>ok(null),
+        startMeeting:async(opts)=>{sim.cloud=opts.use_codex;sim.starts++;return ok({id:42,title:'Demo',notes:{},status:'recording',started_at:Date.now(),speakers:[],utterances:[]})},
+        stopMeeting:async()=>{sim.ends++;return ok({id:42,status:"done",speakers:[],utterances:[],title:"Demo",notes:{summary:'Изменить план',agreements:['Согласовали поставку'],decisions:[],tasks:[{text:'Заказать коробки',context:'Для образцов',utterance_id:13,speaker:'Лена',owner:'Лена',deadline:'к среде',start_ms:1250}],action_items:[],method:'model'}})}
+      };
+      export const listen=async(name,cb)=>{
+        if(name==="meeting-panel-action")sim.notice=action=>cb({payload:action});
+        return ()=>{};
+      };
+      export const events={meetingUtteranceEvent:{listen:async h=>{sim.listeners.add(h);return ()=>sim.listeners.delete(h)}},meetingStateEvent:{listen:async cb=>{sim.stateEvent=cb;return ()=>{}}}};
+      export async function invoke(method,args){
+        if(method==='meeting_get_summary_focus')return sim.summaryFocus??'Сроки поставки';
+        if(method==='meeting_set_summary_focus'){sim.summaryFocus=args.focus;return;}
+        if(method==='meeting_get_shortcuts')return false;
+        if(method==='meeting_wake_panel'){sim.minimized=false;sim.wakes=(sim.wakes??0)+1;return;}
+        if(method==='meeting_get_assistant')return sim.cloud;
+        if(method==='meeting_set_assistant')return sim.cloud=args.useCodex;
+        if(method==='meeting_set_control')return args;
+        if(method==='flow_folder'){sim.folders=(sim.folders??0)+1;return;}
+        if(method==='flow_request'){
+          if (sim.hold) await new Promise((ok,fail)=>{sim.reply=ok;sim.fail=fail});
+          return JSON.stringify({choices:[{message:{content:sim.answer??'[SKIP]'}}]});
+        }
+        if(method==='flow_append') sim.journal.push(args.entry);
+        else if(method==='flow_read')return '';
+        else throw Error(method);
+      }
+    `,
+          }));
+        },
+      },
+    ],
+  });
+  const mod = { exports: {} };
+  new Function("module", "exports", "require", result.outputFiles[0].text)(
+    mod,
+    mod.exports,
+    require,
+  );
+  const { MeetingPanel, createRoot, act, createElement } = mod.exports;
+  const root = createRoot(document.querySelector("#root"));
+  const turn = (fn) =>
+    act(async () => {
+      fn();
+      await new Promise((r) => setTimeout(r, 8));
+    });
+  const originalTimeout = window.setTimeout.bind(window);
+  const originalClear = window.clearTimeout.bind(window);
+  let idle;
+  let idCounter = -1000;
+  window.setTimeout = (callback, delay, ...args) => {
+    if (delay !== 180000) return originalTimeout(callback, delay, ...args);
+    idle = { callback, id: --idCounter };
+    return idle.id;
+  };
+  window.clearTimeout = (id) => {
+    if (id === idle?.id) idle = undefined;
+    else originalClear(id);
+  };
+  await turn(() => root.render(createElement(MeetingPanel)));
+  assert.ok(
+    !document.querySelector(".hm-start"),
+    "До проверки текущей сессии запуск не показывается",
+  );
+  await turn(() => state.initialized());
+  const btn = (name) => {
+    const b = [...document.querySelectorAll("button")].find(
+      (el) => el.textContent.trim() === name,
+    );
+    assert.ok(b, name);
+    return b;
+  };
+  const styles = document.createElement("style");
+  styles.textContent = ["panel", "focus", "meeting", "scenarios", "mode-picker"]
+    .map((name) =>
+      require("node:fs").readFileSync(
+        "./app/src/components/meetings/" + name + ".css",
+        "utf8",
+      ),
+    )
+    .join("\n");
+  styles.textContent = styles.textContent
+    .replaceAll("var(--color-moss)", "rgb(39, 120, 62)")
+    .replaceAll("var(--color-error)", "rgb(220, 38, 38)");
+  document.head.appendChild(styles);
+  // Вкладка отражает запись даже при просмотре истории. До старта она нейтральна.
+  const meetingTab = () => btn("Встреча");
+  const nav = () => document.querySelector(".hm-panel-bar nav");
+  const click = (sel) =>
+    turn(() => {
+      const el = document.querySelector(sel);
+      assert.ok(el, sel);
+      el.click();
+    });
+  const historyTab = () => btn("История");
+  assert.equal(nav().querySelectorAll("button").length, 3);
+  const navMetrics = () =>
+    Array.from(nav().querySelectorAll("button"), (el) => {
+      const c = window.getComputedStyle(el);
+      return [c.width, c.height, c.fontWeight, c.padding];
+    });
+  const stable = navMetrics();
+  assert.equal(
+    window.getComputedStyle(nav()).display,
+    "grid",
+    "Вкладки занимают постоянные колонки",
+  );
+  assert.ok(window.getComputedStyle(nav()).gridTemplateColumns);
+  assert.ok(
+    !meetingTab().querySelector(".hm-nav-state"),
+    "До записи индикатор не занимает место",
+  );
+  assert.ok(!nav().querySelector(".hm-record-dot"));
+  assert.ok(
+    !document.querySelector(".hm-meeting input, .hm-devices, .hm-history"),
+  );
+  assert.ok(
+    !document
+      .querySelector(".hm-meeting")
+      .textContent.includes("Архивный пример"),
+  );
+  assert.equal(document.querySelectorAll(".hm-quick-start .hm-mode").length, 3);
+  const startButton = document.querySelector(".hm-start");
+  assert.ok(
+    startButton.parentElement.matches(".hm-start-screen"),
+    "Запуск закреплён отдельно от списка",
+  );
+  assert.equal(
+    startButton.previousElementSibling.classList.contains("hm-quick-start"),
+    true,
+  );
+  assert.equal(
+    window.getComputedStyle(startButton.previousElementSibling).overflowY,
+    "auto",
+  );
+  assert.equal(window.getComputedStyle(startButton).flexShrink, "0");
+  for (const tab of nav().querySelectorAll("button")) {
+    const css = window.getComputedStyle(tab);
+    assert.equal(parseFloat(css.borderRadius), 0);
+    assert.equal(css.justifyContent, "center");
+  }
+  const metrics = (selector) =>
+    [624, 440].map((height) => {
+      const media = document.createElement("style");
+      media.textContent = Array.from(styles.sheet.cssRules)
+        .filter((r) => {
+          const limit = (r.conditionText ?? r.media?.mediaText)?.match(
+            /^\(max-height:\s*(\d+)px\)$/,
+          );
+          return limit && height <= Number(limit[1]);
+        })
+        .flatMap((r) => Array.from(r.cssRules, (x) => x.cssText))
+        .join("\n");
+      document.head.append(media);
+      try {
+        const root = document.querySelector(selector);
+        const title = root.querySelector("h1");
+        assert.ok(title, selector);
+        const row = window.getComputedStyle(title.parentElement);
+        const c = window.getComputedStyle(title);
+        return [
+          window.getComputedStyle(root).padding,
+          row.height,
+          row.margin,
+          c.fontSize,
+          c.fontWeight,
+          c.margin,
+          c.lineHeight,
+          c.letterSpacing,
+        ];
+      } finally {
+        media.remove();
+      }
+    });
+  const expected = metrics(".hm-quick-start");
+  assert.notEqual(expected[0][3], expected[1][3]);
+  assert.deepEqual(metrics(".hm-scenario-list"), expected);
+  await turn(() => historyTab().click());
+  assert.deepEqual(metrics(".hm-history"), expected);
+  assert.ok(!document.querySelector(".hm-meeting .hm-activity"));
+  await click(".hm-history .hm-folder");
+  assert.equal(state.folders, 1);
+  assert.deepEqual(navMetrics(), stable);
+  await click(".hm-history-row");
+  if (!process.env.HANDYMEET_TEST_PLAIN) {
+    const detail = document.querySelector(".hm-meeting");
+    assert.ok(
+      detail.firstElementChild.querySelector(".hm-history-back"),
+      "Назад находится сверху",
+    );
+    assert.ok(detail.lastElementChild.matches(".hm-archive-actions"));
+    for (const selector of [
+      ".hm-folder",
+      "[title=drop]",
+      "[title=copy]",
+      "[title=export]",
+      ".hm-modes",
+    ])
+      assert.ok(detail.lastElementChild.querySelector(selector), selector);
+    await click(".hm-history-back");
+    assert.ok(document.querySelector(".hm-history-row"));
+    await click(".hm-history-row");
+  }
+  assert.match(
+    document.querySelector(".hm-meeting").textContent,
+    /Архивный пример/,
+  );
+  await turn(() => meetingTab().click());
+  await click("[data-configure=regular]");
+  const summaryField = document.querySelector("[data-summary-focus]");
+  assert.ok(summaryField);
+  assert.equal(summaryField.value, "Сроки поставки");
+  await turn(() => {
+    Object.getOwnPropertyDescriptor(
+      window.HTMLTextAreaElement.prototype,
+      "value",
+    ).set.call(summaryField, "Возражения клиентов");
+    summaryField.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  await click("[data-save-summary]");
+  assert.equal(state.summaryFocus, "Возражения клиентов");
+  await click(".hm-scenario-heading button");
+  assert.equal(meetingTab().getAttribute("aria-pressed"), "true");
+  await click("[data-configure=terms]");
+  assert.match(document.querySelector(".hm-editor").textContent, /С примером/);
+  await click(".hm-scenario-heading button");
+  assert.equal(
+    document.querySelector("[data-mode=terms]").getAttribute("aria-pressed"),
+    "true",
+  );
+  if (process.env.HANDYMEET_TEST_COPY) {
+    await click(".hm-mode[data-mode=terms]");
+    await click("[data-configure=terms]");
+    await click(".hm-template-copy button");
+    assert.ok(document.querySelector(".hm-overview"));
+    await click(".hm-editor footer button:last-child");
+    await click(".hm-scenario-heading button");
+    assert.equal(meetingTab().getAttribute("aria-pressed"), "true");
+    const copy = document.querySelector(
+      ".hm-mode[data-mode]:not([data-mode=terms],[data-mode=regular],[data-mode=ajtb-interview])",
+    );
+    assert.ok(copy);
+    assert.equal(copy.getAttribute("aria-pressed"), "false");
+    await turn(() => copy.click());
+    assert.equal(
+      document.querySelector("[data-mode=terms]").getAttribute("aria-pressed"),
+      "false",
+    );
+  }
+  assert.doesNotMatch(
+    document.querySelector(".hm-meeting").textContent,
+    /Только собеседники|С примером|Звук/,
+  );
+  await click(".hm-assistant-toggle");
+  await click("[data-assistant=local]");
+  assert.equal(localStorage.getItem("handymeet.assistant"), "local");
+  const resetStyle = window.getComputedStyle(
+    document.querySelector("[data-reset-modes]"),
+  );
+  assert.equal(resetStyle.minHeight, "44px");
+  assert.equal(resetStyle.color, "var(--color-ink-2)");
+  assert.ok(
+    ["transparent", "rgba(0, 0, 0, 0)"].includes(resetStyle.backgroundColor),
+  );
+  if (process.env.HANDYMEET_TEST_PLAIN) await click("[data-reset-modes]");
+  const normalSize = state.size,
+    normalPosition = state.position;
+  const checkNormal = () => {
+    assert.ok(!document.querySelector(".hm-quick-bar"));
+    assert.deepEqual(state.size, normalSize);
+    assert.deepEqual(state.position, normalPosition);
+    assert.equal(state.limits.minHeight, 440);
+    assert.equal(state.limits.maxHeight, undefined);
+    assert.equal(state.top, false);
+  };
+
+  const notify = async (action) => {
+    await turn(() => {
+      state.focused =
+        action === "focus" || action === "tray" || action === "taskbar";
+      state.notice(action);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 130));
+    });
+  };
+  await turn(() => {
+    state.notice("blur");
+    state.notice("focus");
+  });
+  await notify("focus");
+  assert.ok(!document.querySelector(".hm-quick-bar"));
+  await notify("blur");
+  assert.ok(
+    !document.querySelector(".hm-quick-bar"),
+    "Случайная потеря фокуса не сворачивает встречу",
+  );
+  const before = idle;
+  assert.ok(before, "Есть таймер на 180 секунд");
+  await turn(() => window.dispatchEvent(new window.Event("pointerdown")));
+  assert.notEqual(idle.id, before.id);
+  await turn(() => before.callback());
+  assert.ok(!document.querySelector(".hm-quick-bar"));
+  await turn(() => historyTab().click());
+  assert.equal(idle, undefined);
+  await notify("blur");
+  assert.ok(!document.querySelector(".hm-quick-bar"));
+  await turn(() => btn("meet.scenarios").click());
+  await notify("blur");
+  assert.ok(!document.querySelector(".hm-quick-bar"));
+  await turn(() => meetingTab().click());
+  await turn(() => idle.callback());
+  assert.ok(document.querySelector(".hm-quick-bar"));
+  await click(".hm-quick-restore");
+  checkNormal();
+  state.refuseShrink = true;
+  state.minimized = true;
+  await notify("taskbar-minimized");
+  checkNormal();
+  assert.match(document.body.textContent, /resize blocked/);
+  state.refuseShrink = false;
+  state.max = true;
+  const shrink = async () => {
+    await click(".hm-minimize");
+    await act(async () => new Promise((r) => setTimeout(r, 130)));
+    assert.ok(document.querySelector(".hm-quick-bar"));
+    assert.ok(document.querySelector(".hm-panel-bar").hidden);
+    assert.equal(state.size.width, 324);
+    assert.equal(state.size.height, 56);
+    assert.equal(state.limits.maxHeight, 56);
+    assert.equal(state.position.x, 1186);
+    assert.equal(state.top, true);
+    assert.notEqual(localStorage.getItem("handymeet.overlay"), "on");
+    assert.equal(state.starts, 0);
+  };
+  await shrink();
+  await notify("focus");
+  assert.ok(
+    document.querySelector(".hm-quick-bar"),
+    "Прямой фокус не раскрывает мини-панель",
+  );
+  await notify("blur");
+  assert.ok(document.querySelector(".hm-quick-bar"));
+  assert.equal(state.max, false);
+  state.position = { x: 21, y: 70 };
+  await click(".hm-quick-restore");
+  checkNormal();
+  assert.equal(state.max, true);
+  state.max = false;
+  await shrink();
+  await notify("tray");
+  checkNormal();
+  const wakes = state.wakes;
+  state.minimized = true;
+  await notify("taskbar-minimized");
+  assert.equal(state.minimized, false);
+  assert.equal(state.wakes, wakes + 1);
+  assert.ok(document.querySelector(".hm-quick-bar"));
+  await notify("taskbar");
+  checkNormal();
+  await shrink();
+  state.minimized = true;
+  await turn(() => state.notice("taskbar-minimized"));
+  await notify("blur");
+  checkNormal();
+  assert.equal(state.minimized, false);
+  await shrink();
+  await click(".hm-quick-hide");
+  checkNormal();
+  assert.equal(state.hidden, 1);
+  await notify("blur");
+  checkNormal();
+  assert.equal(state.starts, 0);
+  state.hidden = 0;
+  if (process.env.HANDYMEET_TEST_DIRECT) await click(".hm-start");
+  else {
+    await shrink();
+    await turn(() => {
+      const b = document.querySelector(".hm-quick-start-now");
+      b.click();
+      b.click();
+    });
+  }
+  assert.deepEqual(state.size, normalSize);
+  assert.deepEqual(state.position, normalPosition);
+  assert.ok(!document.querySelector(".hm-quick-bar"));
+  assert.equal(state.starts, 1);
+  assert.equal(idle, undefined);
+  const find = (selector) => {
+    const el = document.querySelector(selector);
+    assert.ok(el, selector);
+    return el;
+  };
+  const say = (id, text, source) =>
+    turn(() =>
+      state.listeners.forEach((h) =>
+        h({
+          payload: {
+            utterance: {
+              id,
+              meeting_id: 42,
+              source,
+              speaker_id: source,
+              speaker_name: source === "system" ? "Олег" : "Я",
+              start_ms: (id === 220 ? 22.4 : id === 225 ? 26.4 : id) * 2000,
+              end_ms:
+                (id === 220 ? 22.4 : id === 225 ? 26.4 : id) * 2000 + 1400,
+              text,
+            },
+          },
+        }),
+      ),
+    );
+  const focus = () => find(".hm-focus");
+  const stopInOverlay = async () => {
+    const stop = find(".hm-focus-bar .hm-focus-stop");
+    assert.equal(stop.getAttribute("aria-label"), "Остановить встречу");
+    assert.equal(stop.textContent, "");
+    assert.ok(stop.querySelector("svg"));
+    assert.equal(state.ends, 0);
+    await turn(() => {
+      stop.click();
+      stop.click();
+    });
+    assert.equal(state.ends, 1);
+  };
+  const closeFocus = () => turn(() => find(".hm-focus-exit").click());
+  const reopen = () => turn(() => find(".hm-focus-open").click());
+  await notify("blur");
+  assert.ok(!document.querySelector(".hm-quick-bar"));
+  if (process.env.HANDYMEET_TEST_PLAIN) {
+    assert.ok(
+      document.querySelector(".hm-focus"),
+      "Обычная встреча сразу открывает оверлей",
+    );
+    assert.match(focus().textContent, /Встреча/);
+    assert.doesNotMatch(focus().textContent, /подсказк/i);
+    await closeFocus();
+    assert.equal(state.ends, 0);
+    assert.equal(
+      document.querySelectorAll(".hm-mode[aria-pressed=true]").length,
+      0,
+    );
+    await reopen();
+    assert.ok(focus());
+    assert.ok(find(".hm-focus-stop"));
+    if (process.env.HANDYMEET_TEST_PLAIN === "stop") {
+      await stopInOverlay();
+      assert.ok(document.querySelector(".hm-notes"));
+      await act(async () => root.unmount());
+      window.close();
+      console.log("PASS stop in transcript-only meeting");
+      return;
+    }
+    await say(7, "Что означает кэд?", "microphone");
+    assert.ok(!document.querySelector(".hm-focus-fresh article"));
+    await click(".hm-focus-enable");
+    assert.match(
+      find(".hm-focus-fresh").textContent,
+      /CAD.*Computer-Aided Design/s,
+    );
+    assert.equal(state.starts, 1);
+    await stopInOverlay();
+    assert.equal(state.ends, 1);
+    assert.ok(document.querySelector(".hm-notes"));
+    await act(async () => root.unmount());
+    window.close();
+    console.log("PASS regular meeting: automatic overlay, return and finish");
+    return;
+  }
+  assert.match(focus().textContent, /Слушаю/);
+  const statusBand = find(".hm-lookup-slot");
+  assert.equal(window.getComputedStyle(statusBand).height, "30px");
+  assert.ok(window.getComputedStyle(find(".hm-focus-turns")).gridTemplateRows);
+  assert.equal(statusBand.querySelectorAll(".lucide-loader-circle").length, 0);
+  assert.ok(find(".hm-panel-bar").hidden);
+  assert.equal(window.getComputedStyle(find(".hm-panel-bar")).display, "none");
+  const checkAction = (sel) => {
+    const css = window.getComputedStyle(find(sel));
+    assert.ok(
+      parseFloat(css.height) >= 44 && parseFloat(css.minWidth) >= 44,
+      sel,
+    );
+  };
+  checkAction(".hm-focus-stop");
+  checkAction(".hm-focus-exit");
+  const top = () => find('.hm-focus-bar button[aria-label="Поверх окон"]');
+  checkAction(".hm-focus-top");
+  assert.equal(state.top, true, "Подсказки открываются поверх окон");
+  assert.equal(top().getAttribute("aria-pressed"), "true");
+  await turn(() => top().click());
+  assert.equal(state.top, false);
+  await closeFocus();
+  await reopen();
+  assert.equal(top().getAttribute("aria-pressed"), "false");
+  await turn(() => top().click());
+  assert.equal(state.top, true);
+  await closeFocus();
+  assert.equal(state.top, false, "В обычном окне восстановлен свой режим");
+  assert.equal(state.hidden, 0);
+  assert.equal(state.ends, 0);
+  assert.ok(!find(".hm-panel-bar").hidden);
+  assert.equal(document.querySelector(".hm-focus"), null);
+  const checkIndicator = () =>
+    assert.equal(
+      window.getComputedStyle(
+        meetingTab().querySelector(".hm-nav-caption .hm-nav-state"),
+      ).position,
+      "absolute",
+    );
+  const recordingNow = () => {
+    checkIndicator();
+    assert.deepEqual(navMetrics(), stable);
+    assert.equal(
+      window.getComputedStyle(meetingTab()).color,
+      "rgb(39, 120, 62)",
+    );
+    assert.equal(
+      window.getComputedStyle(meetingTab().querySelector(".hm-record-dot"))
+        .backgroundColor,
+      "rgb(220, 38, 38)",
+    );
+    assert.equal(meetingTab().dataset.status, "recording");
+    assert.ok(meetingTab().querySelector(".hm-record-dot"));
+    assert.ok(!document.querySelector(".hm-start"));
+  };
+  recordingNow();
+  await click(".hm-pause");
+  assert.equal(meetingTab().dataset.status, "paused");
+  checkIndicator();
+  assert.ok(!meetingTab().querySelector(".hm-record-dot"));
+  assert.ok(!document.querySelector(".hm-start"));
+  await click(".hm-pause");
+  recordingNow();
+  await turn(() => historyTab().click());
+  recordingNow();
+  await click(".hm-history-row");
+  assert.match(find(".hm-meeting").textContent, /Архивный пример/);
+  recordingNow();
+  await turn(() => meetingTab().click());
+  assert.match(find(".hm-meeting").textContent, /Demo/);
+  await click(".hm-assistant-toggle");
+  await click("[data-assistant=codex]");
+  await click(".hm-assistant-confirm");
+  assert.equal(state.cloud, true);
+  assert.equal(localStorage.getItem("handymeet.assistant"), "local");
+  await click(".hm-assistant-toggle");
+  await click("[data-assistant=local]");
+  await turn(() => btn("meet.scenarios").click());
+  recordingNow();
+  assert.equal(
+    document.querySelector(".hm-meeting").parentElement.hidden,
+    true,
+  );
+  assert.ok(find(".hm-scenario-list"));
+  assert.ok(!document.querySelector(".hm-editor textarea"));
+  await turn(() => btn("newScenario").click());
+  const draft = find(".hm-editor .hm-fields");
+  await turn(() => meetingTab().click());
+  await turn(() => btn("meet.scenarios").click());
+  assert.ok(document.body.contains(draft));
+  await turn(() => document.querySelector('button[title^="Скрыть"]').click());
+  assert.equal(state.hidden, 1);
+  assert.equal(state.ends, 0);
+  await turn(() => btn("Встреча").click());
+  await reopen();
+  await turn(() =>
+    state.listeners.forEach((h) =>
+      h({
+        payload: {
+          utterance: {
+            id: 13,
+            meeting_id: 42,
+            source: "microphone",
+            speaker_id: "me",
+            speaker_name: "Я",
+            start_ms: 1250,
+            end_ms: 4000,
+            text: process.env.HANDYMEET_TEST_WAV_RESULT
+              ? JSON.parse(
+                  require("node:fs")
+                    .readFileSync(process.env.HANDYMEET_TEST_WAV_RESULT, "utf8")
+                    .replace(/^\uFEFF/, ""),
+                ).text
+              : "Это вебхук",
+          },
+        },
+      }),
+    ),
+  );
+  assert.equal(state.journal.filter((x) => x.kind === "transcript").length, 1);
+  assert.equal(state.journal.filter((x) => x.kind === "result").length, 1);
+  assert.match(find(".hm-focus-fresh").textContent, /Webhook/);
+  checkAction(".hm-focus-pin");
+  checkAction(".hm-focus-dismiss");
+  await turn(() => find(".hm-focus-pin").click());
+  // jsdom has no layout or native dialog events. Simulate a wrap beyond two lines.
+  Object.defineProperty(window.HTMLParagraphElement.prototype, "scrollHeight", {
+    configurable: true,
+    get() {
+      return this.textContent.length > 150 ? 160 : 0;
+    },
+  });
+  const dlg = window.HTMLDialogElement.prototype;
+  dlg.showModal = function () {
+    this.setAttribute("open", "");
+  };
+  dlg.close = function () {
+    this.removeAttribute("open");
+    this.dispatchEvent(new window.Event("close"));
+  };
+  const longLine =
+    "бэклог " +
+    "обсудили текущие вопросы и следующий созвон ".repeat(8) +
+    "до пятницы";
+  const terms = [
+    "онбординг",
+    "роудмап",
+    "джобс ту би дан",
+    "ивент сорсинг",
+    "дейли",
+    "эй пи ай",
+    "ретеншн",
+    longLine,
+    "эм ви пи",
+  ];
+  for (const [i, text] of terms.entries())
+    await say(14 + i, text, i % 2 ? "system" : "microphone");
+  assert.equal(document.querySelectorAll(".hm-focus-turn").length, 10);
+  assert.match(
+    find(".hm-focus-turns").textContent,
+    /Олег.*бэклог.*Я.*эм ви пи/s,
+  );
+  const feed = find(".hm-focus-turns");
+  assert.match(feed.textContent, /вебхук.*ретеншн/s);
+  assert.equal(window.getComputedStyle(feed).overflowY, "auto");
+  Object.defineProperties(feed, {
+    scrollHeight: { value: 550 },
+    clientHeight: { value: 90 },
+  });
+  await turn(() => {
+    feed.scrollTop = 80;
+    feed.dispatchEvent(new window.Event("scroll"));
+  });
+  assert.ok(find(".hm-jump-latest"));
+  assert.equal(
+    window.getComputedStyle(find(".hm-focus-turn")).overflow,
+    "hidden",
+  );
+  assert.equal(document.querySelectorAll(".hm-turn-expand").length, 1);
+  await click(".hm-turn-expand");
+  assert.ok(find(".hm-turn-detail[open]").textContent.includes(longLine));
+  await click(".hm-turn-detail button");
+  assert.ok(!document.querySelector(".hm-turn-detail[open]"));
+  assert.equal(document.querySelectorAll(".hm-focus-turn").length, 10);
+  await say(220, "Спасибо", "system");
+  assert.equal(feed.scrollTop, 80);
+  await click(".hm-jump-latest");
+  assert.equal(feed.scrollTop, 460);
+  assert.ok(!document.querySelector(".hm-jump-latest"));
+  assert.equal(document.querySelectorAll(".hm-focus-fresh article").length, 2);
+  assert.match(find(".hm-focus-fresh").textContent, /MVP.*Backlog/s);
+  assert.match(find(".hm-focus-pinned").textContent, /Webhook/);
+  await turn(() => find(".hm-focus-fresh .hm-focus-dismiss").click());
+  assert.equal(document.querySelectorAll(".hm-focus-fresh article").length, 1);
+  assert.match(find(".hm-focus-fresh").textContent, /Backlog/);
+  await closeFocus();
+  await reopen();
+  assert.match(find(".hm-focus-pinned").textContent, /Webhook/);
+  assert.doesNotMatch(find(".hm-focus-fresh").textContent, /MVP/);
+  await turn(() => find(".hm-focus-fresh .hm-focus-pin").click());
+  assert.match(find(".hm-focus-pinned").textContent, /Backlog/);
+  assert.match(find(".hm-focus-count").textContent, /1 \/ 2/);
+  await turn(() => find('[aria-label="Следующая закреплённая"]').click());
+  assert.match(find(".hm-focus-pinned").textContent, /Webhook/);
+  await turn(() => find('[aria-label="Предыдущая закреплённая"]').click());
+  assert.match(find(".hm-focus-pinned").textContent, /Backlog/);
+  await turn(() => find(".hm-focus-pinned .hm-focus-pin").click());
+  assert.match(find(".hm-focus-pinned").textContent, /Webhook/);
+  const realTime = Date.now;
+  Date.now = () => realTime() + 61000;
+  await closeFocus();
+  await reopen();
+  assert.equal(document.querySelector(".hm-focus-fresh article"), null);
+  assert.match(find(".hm-focus-pinned").textContent, /Webhook/);
+  await turn(() => find(".hm-focus-pinned .hm-focus-dismiss").click());
+  assert.match(focus().textContent, /Пока без подсказок/);
+  Date.now = realTime;
+  assert.equal(document.querySelector(".hm-focus-pinned"), null);
+  await turn(() =>
+    window.dispatchEvent(
+      new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    ),
+  );
+  assert.equal(document.querySelector(".hm-focus"), null);
+  assert.equal(state.hidden, 1);
+  assert.equal(state.journal.filter((x) => x.kind === "result").length, 10);
+  await turn(() => find(".hm-tabs button:nth-child(2)").click());
+  assert.equal(document.querySelectorAll(".hm-feed article").length, 10);
+  await turn(() => find(".hm-feed article .hm-focus-pin").click());
+  await reopen();
+  assert.match(find(".hm-focus-pinned").textContent, /MVP/);
+  state.answer =
+    "**Идемпотентность** — " +
+    "Повторное выполнение операции даёт тот же результат. ".repeat(22) +
+    "Пример в самом конце.";
+  await say(23, "Что такое идемпотентность?", "system");
+  assert.match(find(".hm-focus-fresh strong").textContent, /Идемпотентность/);
+  assert.match(
+    find(".hm-focus-fresh .hm-focus-body").textContent,
+    /Пример в самом конце/,
+  );
+  assert.equal(
+    window.getComputedStyle(find(".hm-focus-fresh .hm-focus-body")).overflow,
+    "auto",
+  );
+  state.answer = "[SKIP]";
+  await say(24, "Хорошо, спасибо", "microphone");
+  assert.match(find(".hm-focus-fresh strong").textContent, /Идемпотентность/);
+  // Поиск новой подсказки виден даже при закреплённой и свежей карточках.
+  const wait = (ms) =>
+    act(async () => {
+      await new Promise((r) => setTimeout(r, ms));
+    });
+  const searching = () => document.querySelector(".hm-focus-search");
+  state.hold = true;
+  await say(25, "Что такое метод?", "microphone");
+  await say(26, "Шардинг.", "microphone");
+  assert.ok(!searching(), searching()?.textContent);
+  await wait(330);
+  const slot = find(".hm-lookup-slot");
+  assert.equal(window.getComputedStyle(slot).height, "30px");
+  assert.match(find(".hm-focus-search").textContent, /шардинг/i);
+  assert.match(find(".hm-focus-pinned").textContent, /MVP/);
+  assert.match(find(".hm-focus-fresh").textContent, /Идемпотентность/);
+  assert.ok(!slot.querySelector(".lucide-loader-circle"));
+  await say(225, "Что такое фрагментация?", "system");
+  assert.match(find(".hm-focus-search").textContent, /шардинг.*фрагментация/i);
+  assert.equal(window.getComputedStyle(slot).height, "30px");
+  assert.equal(
+    window.getComputedStyle(find(".hm-lookup-terms")).whiteSpace,
+    "nowrap",
+  );
+  state.answer = "Шардинг — Разделение данных.";
+  await turn(() => state.reply());
+  assert.match(find(".hm-focus-fresh strong").textContent, /Шардинг/);
+  assert.doesNotMatch(find(".hm-focus-search").textContent, /шардинг/i);
+  assert.match(find(".hm-focus-search").textContent, /фрагментация/i);
+  state.answer = "[SKIP]";
+  await turn(() => state.reply());
+  assert.ok(searching(), "Завершаем анимацию без задержки результата");
+  await say(27, "Что такое репликация?", "system");
+  assert.match(find(".hm-focus-search").textContent, /репликация/i);
+  await wait(325);
+  assert.ok(searching());
+  state.hold = false;
+  await turn(() => state.fail(Error("Помощник недоступен")));
+  await wait(15);
+  assert.ok(!searching(), searching()?.textContent);
+  assert.ok(slot === find(".hm-lookup-slot"));
+  assert.match(find(".hm-focus-error").textContent, /Помощник недоступен/);
+  state.answer = "[SKIP]";
+  const solidQuestion = process.env.HANDYMEET_TEST_SOLID
+    ? JSON.parse(
+        require("node:fs")
+          .readFileSync(process.env.HANDYMEET_TEST_SOLID, "utf8")
+          .replace(/^\uFEFF/, ""),
+      ).text
+    : "Объясни метод Солид?";
+  await say(28, solidQuestion, "microphone");
+  await say(29, "Как расшифровывается каждая буква?", "microphone");
+  assert.match(find(".hm-focus-fresh").textContent, /SOLID/);
+  assert.match(find(".hm-focus-fresh").textContent, /Liskov/i);
+  if (process.env.HANDYMEET_TEST_RICE) {
+    const recognized = JSON.parse(
+      require("node:fs")
+        .readFileSync(process.env.HANDYMEET_TEST_RICE, "utf8")
+        .replace(/^\uFEFF/, ""),
+    );
+    await say(30, recognized.text, "microphone");
+  } else {
+    await say(30, "Что такое метод?", "microphone");
+    await say(31, "Райс.", "microphone");
+  }
+  assert.match(find(".hm-focus-fresh").textContent, /RICE.*Reach.*Effort/s);
+  assert.doesNotMatch(find(".hm-focus-fresh").textContent, /Метод —/);
+  state.hold = true;
+  await say(32, "Мы отправили посылку во вторник", "system");
+  await wait(355);
+  assert.ok(!searching(), "Обычная фраза не включает индикатор");
+  state.hold = false;
+  await turn(() => state.reply());
+  await wait(20);
+  assert.ok(!searching(), searching()?.textContent);
+  await closeFocus();
+  await turn(() => find(".hm-tabs button:first-child").click());
+  assert.equal(state.starts, 1);
+  assert.equal(state.ends, 0);
+  assert.match(document.querySelector(".hm-meeting").textContent, /вебхук/);
+  assert.equal(state.cloud, false);
+  await reopen();
+  await say(33, "Что означает кэд?", "microphone");
+  assert.match(
+    find(".hm-focus-fresh").textContent,
+    /CAD.*Computer-Aided Design/s,
+  );
+  await stopInOverlay();
+  assert.equal(state.ends, 1);
+  assert.ok(!nav().querySelector(".hm-record-dot"));
+  assert.equal(historyTab().getAttribute("aria-pressed"), "true");
+  const notes = document.querySelector(".hm-notes");
+  for (const text of [
+    "Изменить план",
+    "Согласовали поставку",
+    "Заказать коробки",
+    "Лена",
+    "к среде",
+    "00:01",
+    "Для образцов",
+  ])
+    assert.ok(notes.textContent.includes(text), text);
+  await turn(() => notes.querySelector("summary").click());
+  assert.equal(notes.querySelector("details").open, true);
+  await turn(() =>
+    state.stateEvent({
+      payload: {
+        meeting: {
+          id: 42,
+          status: "done",
+          speakers: [],
+          utterances: [],
+          title: "Demo",
+          notes: { method: "model", summary: "Дополненные итоги" },
+        },
+      },
+    }),
+  );
+  assert.match(find(".hm-notes").textContent, /Дополненные итоги/);
+  await turn(() => meetingTab().click());
+  assert.ok(find(".hm-start"));
+  assert.equal(state.starts, 1);
+  await turn(() => root.unmount());
+  assert.equal(state.listeners.size, 0);
+  console.log(
+    "PASS React: RICE, stable tabs, scenario settings and summary focus, reserved progress, SOLID, loading, error, always on top, compact entry, 10 hints, pins, dismiss, last two turns, exit, resume, Escape, notes and cleanup",
+  );
+  window.close();
+})()
+  .then(() => process.exit(0))
+  .catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });

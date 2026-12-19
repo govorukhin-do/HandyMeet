@@ -1,0 +1,412 @@
+use regex::Regex;
+use rustfft::num_complex::Complex;
+use rustfft::FftPlanner;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+
+const EMBED_BINS: usize = 32;
+const NEW_SPEAKER_THRESHOLD_HEURISTIC: f32 = 0.62;
+
+/// A segment shorter than this is not allowed to invent a new speaker.
+///
+/// CAM++ needs a couple of seconds before its embedding describes the *voice* rather than the
+/// words being said; below that, two clips of one person can sit further apart than two clips of
+/// different people. The VAD emits from 600ms, so without this gate a two-word interjection
+/// founds a speaker of its own — measured on a real 9-minute recording of one person, that alone
+/// produced four spurious speakers, each holding three or four seconds of audio.
+///
+/// Short speech is still transcribed and still attributed; it just joins the closest voice
+/// already known instead of starting a new one, and does not move that voice's centroid.
+const MIN_SAMPLES_FOR_NEW_SPEAKER: usize = 16_000 * 2;
+
+/// Per-meeting spectral features only. Never stored across calls.
+struct Centroid {
+    speaker_id: String,
+    embedding: Vec<f32>,
+}
+
+#[derive(Default)]
+pub struct SpeakerTracker {
+    /// Shared between the trackers of one meeting — see `pair`.
+    next_index: Arc<AtomicUsize>,
+    centroids: Vec<Centroid>,
+}
+
+impl SpeakerTracker {
+    /// The two trackers for one meeting — microphone and system audio — sharing one "spk_N"
+    /// counter.
+    ///
+    /// They have to share it. The label is half the primary key for a speaker within a meeting,
+    /// so two independent counters hand "spk_2" to the second voice on the microphone *and* to
+    /// the second voice on the call: two different people, one row, one voiceprint overwriting
+    /// the other. Constructing them together is the only way to make that impossible to forget.
+    pub fn pair() -> (Self, Self) {
+        let shared = Arc::new(AtomicUsize::new(0));
+        (
+            Self {
+                next_index: shared.clone(),
+                centroids: Vec::new(),
+            },
+            Self {
+                next_index: shared,
+                centroids: Vec::new(),
+            },
+        )
+    }
+
+    /// Assign (or create) a speaker id for `audio`. `first_speaker_id` names
+    /// the very first voice this tracker ever sees (e.g. "you" for the mic
+    /// channel, or "spk_1" for a channel with no fixed identity) — every
+    /// later *distinct* voice still gets an auto-incrementing "spk_N" label.
+    pub fn assign(&mut self, audio: &[f32], first_speaker_id: &str) -> String {
+        let threshold = NEW_SPEAKER_THRESHOLD_HEURISTIC;
+        let mut embedding = spectral_embedding(audio);
+        normalize(&mut embedding);
+
+        let mut best_id = None;
+        let mut best_sim = -1.0_f32;
+        for print in &self.centroids {
+            // Embeddings from different backends aren't comparable; only
+            // match against centroids of the same dimension (i.e. the same
+            // backend that's currently active for this tracker/session).
+            if print.embedding.len() != embedding.len() {
+                continue;
+            }
+            let sim = cosine(&embedding, &print.embedding);
+            if sim > best_sim {
+                best_sim = sim;
+                best_id = Some(print.speaker_id.clone());
+            }
+        }
+        if let Some(id) = best_id.clone() {
+            if best_sim >= threshold {
+                if let Some(print) = self
+                    .centroids
+                    .iter_mut()
+                    .find(|p| p.speaker_id == id)
+                {
+                    blend(&mut print.embedding, &embedding, 0.2);
+                    normalize(&mut print.embedding);
+                }
+                return id;
+            }
+        }
+
+        // Too little speech to trust as a new voice: attribute it to the nearest one we already
+        // know, and leave that centroid alone so an unreliable embedding cannot corrupt it.
+        if audio.len() < MIN_SAMPLES_FOR_NEW_SPEAKER && !self.centroids.is_empty() {
+            if let Some(id) = best_id {
+                return id;
+            }
+        }
+
+        // Always reserve the next "spk_N" slot, even for the seeded first
+        // speaker (whose *returned* id may be a custom label like "you") —
+        // otherwise the first genuinely new voice would collide with it.
+        let index = self.next_index.fetch_add(1, Ordering::Relaxed) + 1;
+        let id = if self.centroids.is_empty() {
+            first_speaker_id.to_string()
+        } else {
+            format!("spk_{index}")
+        };
+        self.centroids.push(Centroid {
+            speaker_id: id.clone(),
+            embedding,
+        });
+        id
+    }
+
+}
+
+/// Utility for the heuristic's counterexample tests.
+#[cfg(test)]
+pub fn average_link_groups<F>(count: usize, threshold: f32, sim: F) -> Vec<Vec<usize>>
+where
+    F: Fn(usize, usize) -> f32,
+{
+    let mut groups: Vec<Vec<usize>> = (0..count).map(|i| vec![i]).collect();
+    loop {
+        let mut best = (threshold, None);
+        for i in 0..groups.len() {
+            for j in (i + 1)..groups.len() {
+                let total: f32 = groups[i]
+                    .iter()
+                    .flat_map(|a| groups[j].iter().map(move |b| (*a, *b)))
+                    .map(|(a, b)| sim(a, b))
+                    .sum();
+                let average = total / (groups[i].len() * groups[j].len()) as f32;
+                if average >= best.0 {
+                    best = (average, Some((i, j)));
+                }
+            }
+        }
+        match best.1 {
+            Some((i, j)) => {
+                let merged = groups.remove(j);
+                groups[i].extend(merged);
+            }
+            None => break,
+        }
+    }
+    for group in groups.iter_mut() {
+        group.sort_unstable();
+    }
+    groups.sort_by_key(|g| g[0]);
+    groups
+}
+
+pub fn guess_names_from_text(text: &str) -> Vec<String> {
+    static INTRO: OnceLock<Regex> = OnceLock::new();
+    let intro = INTRO.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:i(?:['’]?m| am)|this is|my name is|it's)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)",
+        )
+        .expect("intro regex")
+    });
+    intro
+        .captures_iter(text)
+        .filter_map(|caps| caps.get(1).map(|m| m.as_str().trim().to_string()))
+        .filter(|name| !is_common_false_positive(name))
+        .collect()
+}
+
+pub fn apply_context_names(
+    speakers: &mut HashMap<String, String>,
+    speaker_id: &str,
+    text: &str,
+) {
+    if speaker_id == "you" {
+        return;
+    }
+    if let Some(name) = guess_names_from_text(text).into_iter().next() {
+        let current = speakers.get(speaker_id).cloned().unwrap_or_default();
+        if current.is_empty() || current.starts_with("Speaker ") {
+            speakers.insert(speaker_id.to_string(), name);
+        }
+    }
+}
+
+pub fn default_remote_name(speaker_id: &str) -> String {
+    match speaker_id.strip_prefix("spk_") {
+        Some(n) => format!("Speaker {n}"),
+        None => speaker_id.to_string(),
+    }
+}
+
+fn is_common_false_positive(name: &str) -> bool {
+    matches!(
+        name.to_lowercase().as_str(),
+        "good" | "just" | "going" | "here" | "there" | "fine" | "okay" | "ok"
+    )
+}
+
+fn spectral_embedding(audio: &[f32]) -> Vec<f32> {
+    let n = 512.min(audio.len().next_power_of_two().max(64));
+    let mut buffer = vec![Complex { re: 0.0, im: 0.0 }; n];
+    let take = audio.len().min(n);
+    let start = audio.len().saturating_sub(take);
+    for (i, sample) in audio[start..].iter().enumerate() {
+        buffer[i].re = *sample;
+    }
+    let mut planner = FftPlanner::<f32>::new();
+    let fft = planner.plan_fft_forward(n);
+    fft.process(&mut buffer);
+
+    let mut bins = vec![0.0_f32; EMBED_BINS];
+    let usable = n / 2;
+    for i in 0..usable {
+        let mag = buffer[i].norm();
+        let bin = i * EMBED_BINS / usable;
+        bins[bin] += mag;
+    }
+    let mut max = bins.iter().copied().fold(0.0_f32, f32::max);
+    if max < 1e-6 {
+        max = 1.0;
+    }
+    for value in &mut bins {
+        *value = (*value / max).ln_1p();
+    }
+    bins
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    let mut dot = 0.0;
+    let mut na = 0.0;
+    let mut nb = 0.0;
+    for (x, y) in a.iter().zip(b) {
+        dot += x * y;
+        na += x * x;
+        nb += y * y;
+    }
+    if na < 1e-8 || nb < 1e-8 {
+        0.0
+    } else {
+        dot / (na.sqrt() * nb.sqrt())
+    }
+}
+
+fn normalize(v: &mut [f32]) {
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norm > 1e-8 {
+        for x in v.iter_mut() {
+            *x /= norm;
+        }
+    }
+}
+
+fn blend(centroid: &mut [f32], sample: &[f32], rate: f32) {
+    for (c, s) in centroid.iter_mut().zip(sample) {
+        *c = *c * (1.0 - rate) + *s * rate;
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Distinct tones, far enough apart that the heuristic embedding treats them as
+    /// different voices. Long enough by default to clear `MIN_SAMPLES_FOR_NEW_SPEAKER`.
+    fn tone(hz: f32) -> Vec<f32> {
+        tone_of(hz, 16_000 * 3)
+    }
+
+    fn tone_of(hz: f32, samples: usize) -> Vec<f32> {
+        (0..samples)
+            .map(|i| (i as f32 * hz * std::f32::consts::TAU / 16_000.0).sin() * 0.5)
+            .collect()
+    }
+
+    #[test]
+    fn paired_trackers_never_hand_out_the_same_label() {
+        let (mut mic, mut sys) = SpeakerTracker::pair();
+
+        let mut labels = vec![mic.assign(&tone(110.0), "you"), sys.assign(&tone(180.0), "spk_1")];
+        labels.push(mic.assign(&tone(900.0), "you"));
+        labels.push(sys.assign(&tone(2600.0), "spk_1"));
+
+        // Guard the guard: if the tones were not heard as four separate voices the labels
+        // could not collide anyway, and this test would pass without testing anything.
+        assert_eq!(mic.centroids.len(), 2, "mic heard {labels:?}");
+        assert_eq!(sys.centroids.len(), 2, "system audio heard {labels:?}");
+
+        let unique: std::collections::HashSet<_> = labels.iter().collect();
+        assert_eq!(
+            unique.len(),
+            labels.len(),
+            "two voices shared a label, so they would share one row: {labels:?}"
+        );
+    }
+
+    #[test]
+    fn repeated_voice_keeps_its_label_inside_one_session() {
+        let (mut mic, _) = SpeakerTracker::pair();
+        let voice = tone(110.0);
+        let first = mic.assign(&voice, "you");
+        assert_eq!(first, mic.assign(&voice, "you"));
+        assert_eq!(mic.centroids.len(), 1);
+    }
+
+    /// The similarity matrix measured from a real 9-minute recording of ONE person that the
+    /// live pass split into seven speakers. Only the numbers are kept here, not the voiceprints
+    /// they came from. Order: you, spk_2, spk_3, spk_4, spk_5, spk_6, spk_7 — where you, spk_2
+    /// and spk_3 hold 53s, 109s and 346s, and spk_4..spk_7 hold three or four seconds each.
+    const REAL_SPLIT: [[f32; 7]; 7] = [
+        [1.000, 0.756, 0.574, 0.447, 0.301, 0.391, 0.549],
+        [0.756, 1.000, 0.739, 0.587, 0.433, 0.562, 0.446],
+        [0.574, 0.739, 1.000, 0.462, 0.323, 0.586, 0.478],
+        [0.447, 0.587, 0.462, 1.000, 0.525, 0.546, 0.265],
+        [0.301, 0.433, 0.323, 0.525, 1.000, 0.611, 0.261],
+        [0.391, 0.562, 0.586, 0.546, 0.611, 1.000, 0.336],
+        [0.549, 0.446, 0.478, 0.265, 0.261, 0.336, 1.000],
+    ];
+
+    /// What these numbers do NOT say, recorded here because it was briefly got wrong: the three
+    /// well-sampled clusters are *not* three copies of one speaker. Reading the transcript showed
+    /// cluster 2 holding both the interviewer and the interviewee — it contains both "I want to
+    /// start a podcast called The Diary of a CEO" and, twelve seconds later, someone asking
+    /// "Stephen, that's fascinating. Would you mind giving us a case study?".
+    ///
+    /// So these similarities describe a clustering that is wrong in both directions at once, and
+    /// nothing here should be used to justify a merge threshold.
+    #[test]
+    fn the_measured_similarities_do_not_separate_anyone() {
+        let mut same_speaker_lows = 0;
+        let mut cross_cluster_highs = 0;
+        for a in 0..7 {
+            for b in (a + 1)..7 {
+                if REAL_SPLIT[a][b] < 0.45 {
+                    same_speaker_lows += 1;
+                }
+                if REAL_SPLIT[a][b] > 0.7 {
+                    cross_cluster_highs += 1;
+                }
+            }
+        }
+        assert!(
+            same_speaker_lows > 0 && cross_cluster_highs > 0,
+            "the measured spread should straddle any single threshold; if this ever stops being \
+             true the recording or the embedder changed and the whole approach can be revisited"
+        );
+    }
+
+    #[test]
+    fn average_link_does_not_chain_two_people_through_a_middle_cluster() {
+        // A is close to B, B is close to C, A and C are not alike at all. Single link would
+        // merge all three; average link must not, because that is how two people become one.
+        let sim = |a: usize, b: usize| -> f32 {
+            match (a.min(b), a.max(b)) {
+                (i, j) if i == j => 1.0,
+                (0, 1) => 0.66,
+                (1, 2) => 0.66,
+                (0, 2) => 0.10,
+                _ => 0.0,
+            }
+        };
+        let groups = average_link_groups(3, 0.6, sim);
+        assert!(
+            groups.len() >= 2,
+            "average link chained a merge it should have refused: {groups:?}"
+        );
+    }
+
+    #[test]
+    fn a_brief_clip_does_not_invent_a_speaker() {
+        let (mut mic, _sys) = SpeakerTracker::pair();
+        mic.assign(&tone(110.0), "you");
+        let centroid_before = mic.centroids[0].embedding.clone();
+
+        // A clearly different voice, but only half a second of it.
+        let brief = tone_of(2600.0, 8_000);
+        let id = mic.assign(&brief, "you");
+
+        assert_eq!(id, "you", "a brief clip should join the nearest known voice");
+        assert_eq!(mic.centroids.len(), 1, "and must not found a new one");
+        assert_eq!(
+            mic.centroids[0].embedding, centroid_before,
+            "and must not drag the centroid it joined"
+        );
+    }
+
+    #[test]
+    fn a_long_clip_of_a_different_voice_still_gets_its_own_speaker() {
+        // The gate must not cost us the thing the feature is for.
+        let (mut mic, _sys) = SpeakerTracker::pair();
+        assert_eq!(mic.assign(&tone(110.0), "you"), "you");
+        let second = mic.assign(&tone(2600.0), "you");
+        assert_ne!(second, "you", "a well-sampled second voice must still separate");
+        assert_eq!(mic.centroids.len(), 2);
+    }
+
+    #[test]
+    fn centroids_stay_unit_length() {
+        let (mut mic, _sys) = SpeakerTracker::pair();
+        mic.assign(&tone(110.0), "you");
+        mic.assign(&tone(112.0), "you"); // near enough to blend into the same voice
+        for print in &mic.centroids {
+            let norm = print.embedding.iter().map(|x| x * x).sum::<f32>().sqrt();
+            assert!((norm - 1.0).abs() < 1e-4, "centroid norm drifted to {norm}");
+        }
+    }
+}

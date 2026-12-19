@@ -1,0 +1,407 @@
+/* One compact surface in the existing window. Keep controls reachable when
+   a model returns a long explanation or the window is at minimum height. */
+.hm-panel.hm-panel-focus {
+  border: 0;
+}
+.hm-panel-focus .hm-panel-bar[hidden] {
+  display: none;
+}
+.hm-panel-focus .hm-page {
+  padding: 0;
+  overflow: hidden;
+}
+.hm-focus {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 12px 12px;
+  color: var(--color-text);
+  background: var(--color-background);
+  font-size: 15px;
+  line-height: 1.45;
+  --hint-radius: 16px;
+}
+.hm-focus button,
+.hm-focus-pin,
+.hm-focus-open {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  flex: none;
+  min-width: 44px;
+  height: 44px;
+  border-radius: 11px;
+  color: var(--color-ink-2);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease-out,
+    scale 100ms ease-out;
+}
+.hm-focus button:hover,
+.hm-focus-pin:hover,
+.hm-focus-open:hover {
+  background: var(--color-line);
+  color: var(--color-text);
+}
+.hm-focus button:active,
+.hm-focus-pin:active,
+.hm-focus-open:active {
+  scale: 0.96;
+}
+.hm-focus :focus-visible,
+.hm-focus-pin:focus-visible,
+.hm-focus-open:focus-visible {
+  outline: 2px solid var(--color-moss);
+  outline-offset: -3px;
+}
+.hm-focus-open {
+  background: var(--color-moss-wash);
+  color: var(--color-moss);
+  gap: 7px;
+  padding: 0 12px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.hm-focus-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 48px;
+  margin: 0 -6px;
+  color: var(--color-ink-2);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: move;
+}
+.hm-focus-bar > svg,
+.hm-focus-bar > span {
+  pointer-events: none;
+}
+.hm-focus-dot {
+  height: 8px;
+  width: 8px;
+  border-radius: 50%;
+  background: var(--color-error);
+}
+.hm-focus-dot.is-paused {
+  background: var(--color-warning);
+}
+.hm-focus .hm-focus-top {
+  margin-inline-start: auto;
+  font-size: 13px;
+  gap: 6px;
+  padding-inline: 10px;
+  white-space: nowrap;
+}
+.hm-focus .hm-focus-top[aria-pressed="true"] {
+  background: var(--color-moss-wash);
+  color: var(--color-moss);
+}
+.hm-focus .hm-focus-stop {
+  color: var(--color-error);
+  margin-inline-end: 4px;
+  background: color-mix(in srgb, var(--color-error) 10%, transparent);
+}
+.hm-focus .hm-focus-stop:hover:enabled {
+  background: color-mix(in srgb, var(--color-error) 18%, transparent);
+}
+.hm-focus-bar button:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+@media (max-width: 445px) {
+  .hm-focus-bar {
+    gap: 4px;
+  }
+  .hm-focus-top span {
+    display: none;
+  }
+}
+.hm-focus-bar > span:last-of-type {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hm-focus-dot {
+  flex: none;
+}
+.hm-focus-turns {
+  flex: none;
+  --turn-height: 2.76em;
+  --turn-gap: 6px;
+  grid-template-rows: repeat(2, var(--turn-height));
+  grid-auto-rows: var(--turn-height);
+  height: calc(var(--turn-height) * 2 + var(--turn-gap));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  display: grid;
+  gap: var(--turn-gap);
+  margin: -6px 4px 2px;
+  color: var(--color-ink-2);
+}
+.hm-focus .hm-jump-latest {
+  gap: 4px;
+  color: var(--color-moss);
+  padding: 0 5px;
+}
+.hm-focus-turns p {
+  margin: 0;
+}
+.hm-turn-preview {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+}
+.hm-focus-turn {
+  min-width: 0;
+  flex: 1;
+  line-height: 1.38;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.hm-focus .hm-turn-expand {
+  min-width: 36px;
+  height: 100%;
+  margin-inline-start: 3px;
+}
+.hm-turn-detail {
+  margin: auto;
+  width: calc(100% - 28px);
+  max-width: 620px;
+  color: var(--color-text);
+  background: var(--color-background);
+  border-radius: var(--hint-radius);
+  border: 1px solid var(--color-line);
+  padding: 0;
+}
+.hm-turn-detail::backdrop {
+  background: rgb(0 0 0 / 0.36);
+}
+.hm-turn-detail header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 6px 0 16px;
+}
+.hm-turn-detail p {
+  margin: 0;
+  padding: 4px 16px 18px;
+  font-size: 17px;
+  line-height: 1.5;
+  max-height: 70dvh;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.hm-focus[data-mode="transcript"] .hm-focus-turns {
+  flex: 1 1 auto;
+  min-height: 0;
+  grid-template-rows: none;
+  grid-auto-rows: max-content;
+  align-content: start;
+  gap: 12px;
+  font-size: 16px;
+}
+.hm-focus[data-mode="transcript"] .hm-focus-turn {
+  display: block;
+  overflow: visible;
+}
+.hm-focus[data-mode="transcript"] .hm-focus-fresh:empty,
+.hm-focus[data-mode="transcript"] .hm-lookup-slot:empty {
+  display: none;
+}
+.hm-focus-turn b {
+  font-weight: 600;
+  color: var(--color-moss);
+  margin-inline-end: 4px;
+}
+.hm-focus-turn b[data-source="microphone"] {
+  color: var(--color-text);
+}
+.hm-lookup-slot {
+  height: 30px;
+  flex: none;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  font-size: 14px;
+  margin: 0 4px;
+}
+.hm-focus-error {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-error);
+}
+.hm-focus-search {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+  color: var(--color-ink-2);
+}
+.hm-focus-search strong,
+.hm-focus-search svg {
+  flex: none;
+  color: var(--color-moss);
+}
+.hm-focus-error:has(+ .hm-focus-search) {
+  max-width: 34%;
+  margin-right: 8px;
+}
+.hm-lookup-terms {
+  white-space: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  min-width: 0;
+  max-height: 30px;
+}
+.hm-lookup-terms span + span::before {
+  content: "·";
+  padding: 0 7px;
+  color: var(--color-moss);
+}
+.hm-focus-fresh {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 2 1 auto;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  gap: 10px;
+}
+.hm-focus-pinned {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 85px;
+  max-height: 34%;
+}
+.hm-focus-pinned:has(+ .hm-focus-fresh:empty) {
+  max-height: none;
+}
+.hm-focus-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 0 1 auto;
+  border-radius: var(--hint-radius);
+  background: var(--color-wash);
+  overflow: hidden;
+}
+.hm-focus-fresh .hm-focus-card {
+  min-height: 82px;
+}
+.hm-focus-fresh .hm-focus-card:first-child {
+  background: var(--color-moss-wash);
+}
+.hm-focus-pinned .hm-focus-card {
+  background: color-mix(
+    in srgb,
+    var(--color-logo-primary) 16%,
+    var(--color-background)
+  );
+}
+.hm-focus-tools {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  padding: 4px 5px 0 16px;
+}
+.hm-focus-tools strong {
+  font-size: 18px;
+  line-height: 1.25;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  letter-spacing: -0.01em;
+}
+.hm-focus-count {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.hm-focus-pin[aria-pressed="true"] {
+  background: var(--color-plum);
+  color: var(--color-background);
+}
+.hm-focus-body {
+  font-size: clamp(17px, 3.9vw, 20px);
+  line-height: 1.43;
+  margin: 0 6px 10px 12px;
+  padding: 0 8px 2px 4px;
+  text-wrap: pretty;
+  white-space: pre-wrap;
+  user-select: text;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.hm-focus-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  flex: 1;
+  color: var(--color-ink-2);
+  font-size: 15px;
+}
+.hm-focus-empty svg {
+  color: var(--color-moss);
+}
+@media (max-height: 540px) {
+  .hm-focus {
+    gap: 6px;
+    padding: 0 8px 8px;
+  }
+  .hm-focus-fresh {
+    gap: 6px;
+  }
+  .hm-focus-turns {
+    --turn-height: 1.38em;
+    --turn-gap: 3px;
+    margin: 0 6px 2px;
+  }
+  .hm-focus-turn {
+    -webkit-line-clamp: 1;
+  }
+  .hm-focus-tools {
+    padding-block-start: 0;
+  }
+  .hm-focus-body {
+    margin-block-end: 6px;
+    font-size: 17px;
+    line-height: 1.35;
+  }
+  .hm-focus-pinned {
+    max-height: 29%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hm-focus button,
+  .hm-focus-pin,
+  .hm-focus-open {
+    transition: none;
+    scale: 1;
+  }
+  .hm-focus button:active,
+  .hm-focus-pin:active,
+  .hm-focus-open:active {
+    scale: 1;
+  }
+}

@@ -1,0 +1,317 @@
+.hm-mode-list {
+  --mode-height: 60px;
+  --mode-gap: 8px;
+  min-width: 0;
+}
+
+.hm-mode-options {
+  display: grid;
+  gap: var(--mode-gap);
+  grid-template-columns: minmax(0, 1fr);
+  max-height: max(
+    calc(2 * var(--mode-height) + var(--mode-gap)),
+    calc(100dvh - 405px)
+  );
+  overflow-y: auto;
+}
+
+.hm-mode-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 48px;
+  align-items: center;
+  min-height: var(--mode-height);
+  min-width: 0;
+  padding-inline-end: 4px;
+  border-radius: 13px;
+  border: 1px solid transparent;
+  background: var(--color-wash);
+}
+
+.hm-mode-row:has(.hm-mode:hover) {
+  border-color: var(--color-line-strong);
+}
+
+.hm-mode-row[data-active="true"] {
+  border-color: var(--color-logo-primary);
+  background: color-mix(
+    in srgb,
+    var(--color-logo-primary) 14%,
+    var(--color-background)
+  );
+}
+
+.hm-mode {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  min-width: 0;
+  align-self: stretch;
+  border-radius: 12px;
+  padding: 6px 12px 6px 16px;
+  font-size: 17px;
+  font-weight: 600;
+  text-align: start;
+  line-height: 1.3;
+}
+
+.hm-mode > span:first-of-type {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.hm-mode > svg,
+.hm-mode-base small,
+.hm-mode-settings,
+.hm-mode-actions {
+  color: color-mix(in srgb, var(--color-text) 73%, var(--color-background));
+}
+
+.hm-mode[aria-pressed="true"] > svg {
+  color: var(--color-plum);
+}
+
+.hm-mode .hm-choice-dot {
+  border-radius: 6px;
+}
+
+.hm-mode-base small,
+.hm-mode-actions {
+  font-size: 14px;
+  font-weight: 450;
+}
+
+.hm-mode-settings {
+  display: grid;
+  place-items: center;
+  justify-self: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+}
+
+.hm-mode-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline-start: 4px;
+}
+
+.hm-mode-actions button {
+  min-height: 44px;
+  padding-inline: 10px;
+  color: var(--color-ink-2);
+  font-weight: 550;
+  background: transparent;
+}
+
+.hm-mode-actions button:disabled {
+  visibility: hidden;
+}
+
+.hm-mode-actions button:hover,
+.hm-mode-actions button:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.hm .hm-mode-actions button:focus-visible {
+  outline-offset: -6px;
+}
+.hm-mode-settings:hover {
+  background: var(--color-wash);
+  color: var(--color-text);
+}
+
+.hm-modes-live .hm-mode-list {
+  margin-top: 8px;
+  --mode-height: 48px;
+  --mode-gap: 6px;
+}
+
+.hm-modes-live .hm-mode-options {
+  max-height: 156px;
+}
+
+.hm-modes-live .hm-mode {
+  font-size: 15px;
+  gap: 9px;
+  padding-inline: 10px;
+}
+
+@media (max-height: 510px) {
+  .hm-mode-list {
+    --mode-height: 50px;
+    --mode-gap: 6px;
+  }
+}
+
+@media (max-width: 430px) {
+  .hm-mode {
+    padding-inline: 10px;
+    font-size: 16px;
+    gap: 9px;
+  }
+  .hm-mode-base small,
+  .hm-mode-actions {
+    font-size: 13px;
+  }
+}
+
+.hm-assistant-options {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+.hm-assistant-options > [data-assistant] {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 20px;
+  gap: 16px;
+  align-items: center;
+  width: 100%;
+  min-height: 64px;
+  border: 1px solid transparent;
+  border-radius: 13px;
+  padding: 9px 21px;
+  font-size: 17px;
+  font-weight: 600;
+  text-align: start;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  background: var(--color-wash);
+  color: var(--color-text);
+}
+.hm-assistant-options > button > svg,
+.hm-assistant-toggle,
+.hm-assistant-options small,
+.hm-assistant-options p {
+  color: color-mix(in srgb, var(--color-text) 73%, var(--color-background));
+}
+.hm-assistant-options > button:hover {
+  border-color: var(--color-line-strong);
+}
+.hm-assistant-options > button[aria-pressed="true"] {
+  border-color: var(--color-logo-primary);
+  background: color-mix(
+    in srgb,
+    var(--color-logo-primary) 14%,
+    var(--color-background)
+  );
+}
+.hm-assistant-options > button[aria-pressed="true"] > svg {
+  color: var(--color-plum);
+}
+.hm-choice-dot {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1.5px solid var(--color-line-strong);
+}
+[aria-pressed="true"] > .hm-choice-dot,
+.hm-assistant-confirm {
+  color: var(--light-color-logo-stroke);
+  background: var(--color-logo-primary);
+  border-color: transparent;
+}
+.hm-assistant-toggle {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 4px 10px;
+  border-radius: 10px;
+  font-size: 15px;
+  line-height: 1.3;
+}
+.hm-assistant-toggle[aria-expanded="true"] > svg:last-child {
+  transform: rotate(180deg);
+}
+.hm-assistant-toggle:hover {
+  background: var(--color-wash);
+}
+.hm-assistant {
+  min-width: 0;
+}
+.hm-assistant-toggle {
+  width: 100%;
+  min-height: 52px;
+}
+.hm-assistant-toggle svg {
+  flex-shrink: 0;
+}
+.hm-assistant-toggle strong {
+  margin-inline-start: auto;
+  color: var(--color-text);
+  font-size: 16px;
+  font-weight: 550;
+  text-align: end;
+}
+.hm-assistant-options {
+  padding: 10px 0;
+  font-size: 16px;
+}
+.hm-assistant-options > [data-assistant] {
+  grid-template-columns: 22px 1fr auto 20px;
+  padding: 9px 13px;
+  min-height: 55px;
+  gap: 10px;
+}
+.hm-assistant-options small {
+  font-size: 14px;
+  font-weight: 400;
+}
+.hm-assistant-options p,
+.hm-assistant > [role="alert"] {
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.hm-assistant > [role="alert"] {
+  color: var(--color-error);
+}
+.hm-assistant-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.hm-assistant-actions button {
+  padding: 8px 14px;
+  min-height: 44px;
+  font-weight: 600;
+  border-radius: 10px;
+}
+.hm-assistant-actions button:first-child {
+  background: var(--color-wash);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .hm-assistant-loading {
+    animation: hm-agent-spin 0.9s linear infinite;
+  }
+}
+@keyframes hm-agent-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (max-width: 430px) {
+  .hm-assistant-toggle {
+    gap: 8px;
+    padding-inline: 5px;
+    font-size: 14px;
+  }
+  .hm-assistant-toggle strong {
+    font-size: 15px;
+  }
+  .hm-assistant-options > [data-assistant] {
+    gap: 6px;
+    padding-inline: 9px;
+    font-size: 16px;
+  }
+  .hm-assistant-options small {
+    font-size: 13px;
+  }
+}

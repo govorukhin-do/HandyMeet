@@ -1,0 +1,350 @@
+.hm-scenario-list,
+.hm-scenario-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  height: 100%;
+}
+.hm-scenario-detail {
+  padding: 10px;
+}
+
+.hm-scenario-list section {
+  display: grid;
+  gap: 8px;
+}
+
+.hm-scenario-list h2,
+.hm-scenario-heading h2 {
+  font-size: 1.375rem;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.hm-scenario-list h2 {
+  margin: 2px 2px 10px;
+}
+
+.hm-scenario-heading,
+.hm-scenario-heading button,
+.hm-scenario-row,
+.hm-scenario-new,
+.hm-scenario-done {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.hm-scenario-heading {
+  gap: 6px;
+}
+.hm-scenario-heading h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hm-scenario-heading button {
+  aspect-ratio: 1;
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+  border-radius: 10px;
+}
+
+.hm-scenario-row,
+.hm-hint-style button {
+  border: 1px solid transparent;
+  border-radius: 13px;
+  background-color: var(--color-wash);
+  font-weight: 550;
+  text-align: start;
+}
+
+.hm-scenario-row {
+  min-height: 64px;
+  padding: 12px 20px;
+  gap: 16px;
+  font-size: 1.0625rem;
+}
+.hm-scenario-row span {
+  flex: 1;
+  min-width: 0;
+}
+.hm-scenario-row svg {
+  color: var(--color-ink-2);
+  flex: none;
+}
+.hm-scenario-row .hm-scenario-active {
+  color: var(--color-moss);
+}
+
+.hm-scenario-new,
+.hm-scenario-done {
+  min-height: 56px;
+  border-radius: 14px;
+  justify-content: center;
+  font-size: 1.125rem;
+  font-weight: 600;
+  margin-top: auto;
+}
+
+.hm-scenario-new {
+  color: var(--color-text);
+  border: 1px solid
+    color-mix(in srgb, var(--color-logo-primary) 54%, transparent);
+  background-color: color-mix(
+    in srgb,
+    var(--color-logo-primary) 9%,
+    transparent
+  );
+}
+.hm-scenario-done {
+  color: var(--light-color-logo-stroke);
+  background-color: var(--color-logo-primary);
+}
+.hm-scenario-detail p,
+.hm-scenario-detail legend {
+  color: var(--color-ink-2);
+  font-size: 1rem;
+  line-height: 1.5;
+}
+.hm-scenario-detail legend {
+  padding-bottom: 10px;
+}
+.hm-hint-style {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.hm-hint-style button {
+  text-align: center;
+  min-height: 50px;
+  padding: 7px;
+}
+.hm-hint-style button[aria-pressed="true"] {
+  border-color: var(--color-logo-primary);
+  background-color: color-mix(
+    in srgb,
+    var(--color-logo-primary) 16%,
+    transparent
+  );
+}
+@media (hover: hover) {
+  .hm-scenario-row:hover,
+  .hm-scenario-heading button:hover,
+  .hm-scenario-new:hover,
+  .hm-hint-style button:hover {
+    background-color: color-mix(
+      in srgb,
+      var(--color-logo-primary) 14%,
+      var(--color-wash)
+    );
+  }
+  .hm-scenario-done:hover {
+    filter: brightness(1.06);
+  }
+}
+@media (max-height: 520px) {
+  .hm-editor.hm-scenario-list {
+    gap: 12px;
+  }
+  .hm-scenario-list h2 {
+    font-size: 1.125rem;
+    margin-block: 0 2px;
+  }
+  .hm-scenario-row,
+  .hm-scenario-new {
+    min-height: 48px;
+    padding-block: 8px;
+  }
+}
+
+.hm-guide {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 46px;
+  border-radius: 11px;
+  font-weight: 600;
+  background: var(--color-moss-wash);
+  color: var(--color-moss);
+}
+.hm-guide:hover:enabled {
+  background: color-mix(in srgb, var(--color-moss) 18%, transparent);
+}
+.hm-overview {
+  display: grid;
+  gap: 12px;
+}
+.hm-overview h3 {
+  font-weight: 600;
+}
+.hm-template-copy .hm-scenario-new {
+  width: 100%;
+  min-height: 48px;
+  font-size: 1rem;
+}
+.hm-node:disabled {
+  opacity: 1;
+}
+.hm-step-map {
+  display: grid;
+  gap: 0;
+}
+.hm-step-source,
+.hm-step-edge,
+.hm-node-name,
+.hm-step-actions button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.hm-step-source,
+.hm-step-edge {
+  justify-content: center;
+  font-size: 0.82rem;
+  line-height: 1.3;
+}
+.hm-step-source {
+  background-color: var(--color-wash);
+  border-radius: 9px;
+  justify-self: center;
+  padding: 6px 12px;
+  font-weight: 550;
+}
+.hm-step-edge {
+  min-height: 22px;
+  color: var(--color-ink-2);
+  font-size: 0.77rem;
+}
+.hm-node-row,
+.hm-step-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.hm-node-row:has(> .hm-node:only-child) {
+  grid-template-columns: 1fr;
+}
+.hm-node {
+  text-align: left;
+  min-width: 0;
+  min-height: 56px;
+  padding: 8px 10px;
+  background-color: var(--color-wash);
+  border: 1px solid var(--color-line);
+  border-radius: 11px;
+}
+.hm-node[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--color-logo-primary) 12%, transparent);
+  border-color: var(--color-logo-primary);
+}
+.hm-node-name {
+  font-size: 0.9rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.hm-node-name b {
+  display: grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-size: 0.77rem;
+  background-color: var(--color-line);
+}
+.hm-node[aria-pressed="true"] b {
+  background-color: var(--color-logo-primary);
+  color: var(--light-color-logo-stroke);
+}
+.hm-node-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.hm-node-name svg,
+.hm-step-actions svg {
+  flex: none;
+}
+.hm-node small,
+.hm-step-actions small {
+  font-size: 0.77rem;
+  display: block;
+  line-height: 1.35;
+  color: var(--color-ink-2);
+  font-weight: 450;
+}
+.hm-node small {
+  margin-top: 3px;
+}
+.hm-step-actions {
+  margin-top: 12px;
+}
+.hm-step-actions button {
+  justify-content: center;
+  min-height: 46px;
+  background-color: var(--color-wash);
+  border-radius: 10px;
+  font-size: 0.83rem;
+  font-weight: 580;
+  line-height: 1.35;
+  padding: 6px 5px;
+}
+.hm-step-actions .hm-step-join {
+  grid-column: 1/-1;
+  min-height: 40px;
+}
+.hm-step-actions button:disabled {
+  opacity: 0.65;
+}
+.hm-step-more summary {
+  cursor: pointer;
+  min-height: 32px;
+  line-height: 1.4;
+  padding-block: 6px;
+  font-size: 0.84rem;
+  color: var(--color-ink-2);
+}
+.hm-step-form {
+  scroll-margin-block: 10px;
+}
+@media (hover: hover) {
+  .hm-node:enabled:hover,
+  .hm-step-actions button:enabled:hover {
+    background-color: color-mix(
+      in srgb,
+      var(--color-logo-primary) 18%,
+      transparent
+    );
+  }
+}
+@media (max-width: 420px) {
+  .hm-step-actions button {
+    font-size: 0.79rem;
+    gap: 4px;
+  }
+  .hm-node {
+    padding-inline: 6px;
+  }
+}
+.hm-step-edge {
+  position: relative;
+}
+.hm-step-edge svg:not(.lucide) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 22px;
+  pointer-events: none;
+}
+.hm-step-edge span {
+  position: relative;
+  background: var(--color-background);
+  padding-inline: 5px;
+}
+.hm-node-name .lucide-pencil-line {
+  margin-left: auto;
+  color: var(--color-ink-2);
+}

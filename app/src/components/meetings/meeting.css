@@ -1,0 +1,341 @@
+.hm button:not(:disabled) {
+  cursor: pointer;
+}
+.hm button:disabled {
+  cursor: default;
+}
+.hm button:focus-visible,
+.hm summary:focus-visible {
+  outline: 2px solid var(--color-moss);
+  outline-offset: -2px;
+}
+.hm button:not(.w-full, :disabled) {
+  transition: background-color 0.12s;
+}
+.hm button.border,
+.hm-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 29px;
+}
+.hm label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+  color: var(--color-ink-2);
+  min-width: 0;
+}
+.hm input:not([type="checkbox"]),
+.hm textarea,
+.hm select {
+  background: var(--color-background);
+  color: var(--color-text);
+  border: 1px solid var(--color-line-strong);
+  border-radius: 8px;
+  min-height: 34px;
+  padding: 6px 9px;
+  font-size: 0.88rem;
+  min-width: 0;
+  width: 100%;
+  user-select: text;
+}
+.hm select {
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+.hm input:focus,
+.hm textarea:focus,
+.hm select:focus {
+  border-color: var(--color-moss);
+  outline: 1px solid var(--color-moss);
+}
+.hm label.hm-check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  line-height: 1.35;
+}
+.hm input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--color-moss);
+  flex-shrink: 0;
+}
+.hm .hm-chip {
+  flex-shrink: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--color-line);
+  border-radius: 9px;
+  padding: 4px 9px;
+  font-size: 0.82rem;
+  line-height: 1.35;
+  font-weight: 500;
+}
+.hm .hm-chip:hover {
+  border-color: var(--color-line-strong);
+}
+.hm .hm-chip[aria-pressed="true"] {
+  background: var(--color-moss-wash);
+  color: var(--color-moss);
+  border-color: var(--color-moss);
+}
+.hm-error {
+  font-size: 0.82rem;
+  line-height: 1.4;
+  background: var(--color-error-wash);
+  color: var(--color-error);
+  border-radius: 8px;
+  overflow-y: auto;
+  max-height: 75px;
+  padding: 8px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.hm-modes {
+  background: var(--color-wash);
+  border-radius: 10px;
+  padding: 8px;
+}
+.hm-modes > div:first-child button:disabled {
+  opacity: 1;
+}
+.hm .break-words {
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hm button {
+    transition: none !important;
+  }
+}
+
+.hm-meeting,
+.hm-editor {
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  min-width: 0;
+}
+.hm-meeting > :not(.flex-1),
+.hm-editor > :not(.flex-1) {
+  flex-shrink: 0;
+}
+.hm-feed,
+.hm-fields {
+  min-height: 82px;
+}
+.hm-editor > header button {
+  flex-shrink: 0;
+}
+.hm-editor > header select {
+  flex: 1;
+}
+@media (max-width: 540px) {
+  .hm .hm-chip {
+    padding: 4px 7px;
+    font-size: 0.76rem;
+    min-height: 27px;
+    gap: 4px;
+  }
+
+  .hm .hm-tabs .hm-chip {
+    flex: 1 0 auto;
+  }
+  .hm .hm-step-heading {
+    display: grid;
+    grid-template-columns: 24px minmax(0, 1fr) 34px;
+    gap: 6px;
+  }
+  .hm .hm-step-heading select {
+    grid-row: 2;
+    grid-column: 2 / -1;
+    max-width: none;
+  }
+  .hm-editor footer {
+    gap: 5px;
+  }
+  .hm-editor footer .border {
+    padding-inline: 8px;
+  }
+}
+@media (max-height: 520px) {
+  .hm-meeting,
+  .hm-editor {
+    gap: 5px;
+  }
+}
+
+.hm-meeting .hm-history-back {
+  min-height: 40px;
+  gap: 6px;
+}
+.hm-archive-actions {
+  border-top: 1px solid var(--color-line);
+  padding-top: 6px;
+  display: grid;
+  gap: 6px;
+}
+.hm-archive-replay,
+.hm-archive-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.hm-archive-replay .hm-modes {
+  min-width: 0;
+  flex: 1;
+}
+.hm-archive-replay > .border {
+  flex: none;
+}
+.hm-archive-replay:has(.hm-mode-list) {
+  flex-direction: column;
+  align-items: stretch;
+  max-height: 42vh;
+  overflow-y: auto;
+}
+.hm-archive-replay:has(.hm-mode-list) .hm-modes {
+  flex: none;
+}
+.hm-archive-tools .hm-activity {
+  flex: 1;
+  height: 40px;
+}
+.hm-archive-tools .hm-folder {
+  margin-inline-start: 0;
+}
+.hm-archive-tools .hm-activity > span {
+  flex: 1;
+}
+.hm-archive-tools button {
+  min-width: 36px;
+}
+.hm-activity {
+  height: 36px;
+  flex: none;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.hm-activity > span {
+  min-width: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.hm-activity > button {
+  flex: none;
+}
+.hm-summary-preference .hm-chip {
+  min-height: 44px;
+  min-width: 108px;
+}
+.hm-summary-preference .hm-chip:not(:disabled) {
+  background: var(--color-logo-primary);
+  color: var(--light-color-logo-stroke);
+}
+.hm-summary-preference textarea {
+  resize: vertical;
+}
+.hm-quick-start,
+.hm-history {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.hm-meeting > .hm-start-screen {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+  padding-bottom: 12px;
+}
+.hm-start-screen .hm-mode-options {
+  max-height: none;
+  overflow: visible;
+}
+.hm-start-screen > .hm-start {
+  flex-shrink: 0;
+  margin-inline: 10px;
+  width: auto;
+}
+.hm-start-screen > .hm-root-list,
+.hm-meeting > .hm-root-list {
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.hm-root-list > * {
+  flex-shrink: 0;
+}
+.hm-start {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 56px;
+  border-radius: 14px;
+  background: var(--color-logo-primary);
+  color: var(--light-color-logo-stroke);
+  font-size: 18px;
+  font-weight: 650;
+}
+.hm-start:hover:not(:disabled) {
+  filter: brightness(1.04);
+}
+.hm-start:disabled {
+  opacity: 0.68;
+}
+.hm-start:active:not(:disabled) {
+  filter: brightness(0.95);
+}
+
+.hm-history-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  text-align: start;
+  padding: 14px 16px;
+  border-radius: 13px;
+  background: var(--color-wash);
+}
+.hm-history-row:hover {
+  background: var(--color-line);
+}
+.hm-history-row svg {
+  color: var(--color-ink-2);
+  flex: none;
+}
+.hm-history-row span {
+  min-width: 0;
+}
+.hm-history-row strong {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.hm-history-row small {
+  display: block;
+  color: var(--color-ink-2);
+  margin-top: 3px;
+}
+@media (max-height: 510px) {
+  .hm-meeting > .hm-start-screen {
+    padding-bottom: 4px;
+  }
+  .hm-start-screen > .hm-start {
+    margin-inline: 6px;
+  }
+  .hm-quick-start {
+    gap: 6px;
+  }
+  .hm-start {
+    min-height: 46px;
+  }
+}
