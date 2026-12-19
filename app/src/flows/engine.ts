@@ -1,3 +1,8 @@
+import {
+  readSpelling,
+  type SpellingState,
+  type SpellingRead,
+} from "./spelling.ts";
 import { lookupTerm } from "./lookupTerms.ts";
 import { upgradePresets } from "./presets.ts";
 import {
@@ -117,6 +122,7 @@ type Session = {
   mode?: RecognitionMode;
   finished?: boolean;
   previousSpeech: Map<string, Line>;
+  spelling: SpellingState;
   answered: Set<string>;
   dismissed: Set<string>;
   seen: Set<number>;
@@ -132,6 +138,7 @@ function session(): Session {
     dismissed: new Set(),
     answered: new Set(),
     previousSpeech: new Map(),
+    spelling: new Map(),
     seen: new Set(),
     known: new Map(),
     context: [],
@@ -209,15 +216,19 @@ function prepareHint(
   style: HintStyle,
   record: Session,
   previous?: HintHistory,
+  spelling?: SpellingRead,
 ): Hint | undefined {
   const step = hintStep(scenario);
   if (!step) return;
-  const text = joinQuestion(previous?.question, line);
-  const dictionary = terms.forHint(text);
+  const text =
+    spelling && spelling.text !== line.text
+      ? spelling.text
+      : joinQuestion(previous?.question, line);
+  const dictionary = terms.forHint(text, spelling?.possible);
   const match = dictionary.lookup(text);
   const expandedAt = previous?.expandedAt;
   let skip = false;
-  if (!match.matched) {
+  if (!match.matched && !spelling?.run) {
     const fragment = classifyFragment(
       line.text,
       record.publicContext.get(scenario.id),
@@ -833,6 +844,7 @@ export function createFlow(adapter: Adapters) {
     terms: Terms,
     runId: string,
     previous?: Line,
+    spelled?: SpellingRead["run"],
   ) {
     const ready = record.switching;
     if (ready) await ready;
@@ -845,8 +857,15 @@ export function createFlow(adapter: Adapters) {
     const masked = hint.dictionary.unresolved(window.text);
     if (!/\p{L}/u.test(masked.slice(window.offset))) return;
     const direct = !hint.local && lookupTerm(hint.text);
-    const justName = direct && directQuestion(hint.text) && !window.offset;
-    let found: string[] = [];
+    if (spelled && !hint.local) {
+      // Give the next letter time to arrive before dispatching a partial
+      // name. This delay never holds the transcript or another scenario.
+      await new Promise<void>((resolve) => setTimeout(resolve, 1200));
+      if (signal.aborted || spelled.superseded) return;
+    }
+    const justName =
+      spelled || (direct && directQuestion(hint.text) && !window.offset);
+    let found: string[] = spelled ? [spelled.value] : [];
     if (!justName) {
       const lane = detections.get(signal) ?? new Lane(mode === "cloud" ? 2 : 1);
       detections.set(signal, lane);
@@ -982,9 +1001,16 @@ export function createFlow(adapter: Adapters) {
     }
     for (const selected of active) {
       if (record.finished && selected.id === hints.id) continue;
-      // ASR can split "Что такое SOLID? Как расшифровывается каждая буква?"
-      // into two lines. Only skip a bare follow-up immediately after a
-      // full local expansion. Keep the transcript and every other scenario.
+      // Keep the original transcript and every other scenario independent.
+      const spelling =
+        selected.id === hints.id && !terms.lookup(line.text).matched
+          ? readSpelling(
+              record.spelling,
+              line,
+              /\bCAD\b/u.test(terms.forHint(line.text).normalize(line.text)),
+            )
+          : undefined;
+      if (spelling && !spelling.text) continue;
       const hint = prepareHint(
         selected,
         line,
@@ -992,6 +1018,7 @@ export function createFlow(adapter: Adapters) {
         state.hintStyle,
         record,
         previousHints.get(selected.id),
+        spelling,
       );
       if (hint?.skip && selected.steps.length === 1) continue;
       if (!replay && hint && selected.id === hints.id && adapter.mode) {
@@ -1014,6 +1041,7 @@ export function createFlow(adapter: Adapters) {
             terms,
             runId,
             previous,
+            spelling?.run,
           ),
         );
         if (!hint.local) continue;
@@ -1312,6 +1340,7 @@ export function createFlow(adapter: Adapters) {
     const reset = () => {
       current.hintHistory.clear();
       current.previousSpeech.clear();
+      current.spelling.clear();
       for (const s of state.scenarios) {
         if (
           s.id !== hints.id &&
@@ -1346,7 +1375,10 @@ export function createFlow(adapter: Adapters) {
       record.controllers.delete(id);
       record.publicContext.delete(id);
       record.hintHistory.delete(id);
-      if (id === hints.id) record.previousSpeech.clear();
+      if (id === hints.id) {
+        record.previousSpeech.clear();
+        record.spelling.clear();
+      }
       for (const k of record.known.keys())
         if (JSON.parse(k)[0] === id) record.known.delete(k);
     }
@@ -1357,6 +1389,7 @@ export function createFlow(adapter: Adapters) {
     if (current) {
       for (const controller of current.controllers.values()) controller.abort();
       current.controllers.clear();
+      current.spelling.clear();
       current.hintHistory.clear();
       current.controller = new AbortController();
     }
@@ -1452,6 +1485,7 @@ export function createFlow(adapter: Adapters) {
       record.finished = true;
       record.controllers.get(hints.id)?.abort();
       record.previousSpeech.clear();
+      record.spelling.clear();
       record.hintHistory.delete(hints.id);
       record.publicContext.delete(hints.id);
     },

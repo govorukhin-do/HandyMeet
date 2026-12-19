@@ -41,6 +41,7 @@ enum SpeechPhase {
 #[derive(Default)]
 struct SourceVad {
     phase: SpeechPhase,
+    joined_syllables: bool,
     voiced: usize,
     buffer: Vec<f32>,
     start_ms: i64,
@@ -55,7 +56,11 @@ impl SourceVad {
     // Commit longer turns on the first short breath. During a short
     // utterance keep a slightly longer pause for abbreviations and names.
     fn pause_samples(&self) -> usize {
+        // A spelled name can contain several 300–400 ms gaps. Count
+        // voiced frames too, so the gaps themselves do not shorten the
+        // timeout midway through a group of letters.
         let frames = match self.buffer.len() / FRAME_SAMPLES {
+            0..=119 if self.voiced <= 60 * FRAME_SAMPLES => 16, // 480 ms
             0..=79 => 8,   // 240 ms
             80..=149 => 5, // 150 ms
             _ => 4,        // 120 ms
@@ -83,6 +88,9 @@ impl SourceVad {
         }
         self.buffer.extend_from_slice(frame);
         if active {
+            if matches!(self.phase, SpeechPhase::Gap { quiet } if quiet >= 8 * FRAME_SAMPLES) {
+                self.joined_syllables = true;
+            }
             self.phase = SpeechPhase::Speaking;
             self.voiced += frame.len();
             if self.buffer.len() >= MAX_SPEECH_SAMPLES {
@@ -107,6 +115,13 @@ impl SourceVad {
             return None;
         }
         self.follows_cut = forced;
+        // Waiting for another syllable must not change the decoder input
+        // when none arrives. Keep internal pauses, trim only the quiet tail.
+        if let SpeechPhase::Gap { quiet } = turn.phase {
+            let tail_frames = if turn.joined_syllables { 16 } else { 8 };
+            let excess = quiet.saturating_sub(tail_frames * FRAME_SAMPLES);
+            turn.buffer.truncate(turn.buffer.len() - excess);
+        }
         let samples = turn.buffer.len();
         // WASAPI can stop sending packets immediately after a syllable.
         // Pad only the ASR buffer. Audio timestamps and the second pass
@@ -877,6 +892,39 @@ mod speech_tests {
         frames(&mut vad, &tx, &mut at, 1, 0.4);
         frames(&mut vad, &tx, &mut at, 18, 0.0);
         close(&mut vad, &tx, at);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn waiting_for_a_letter_does_not_pad_the_decoder_or_cut_speech() {
+        let (tx, rx) = mpsc::channel();
+        let mut vad = SourceVad::new();
+        let mut at = 0;
+        frames(&mut vad, &tx, &mut at, 30, 0.4);
+        frames(&mut vad, &tx, &mut at, 16, 0.);
+        let job=rx.try_recv().unwrap();
+        assert_eq!(job.cut.samples, 38 * FRAME_SAMPLES);
+        assert_eq!(job.cut.audio.len(), job.cut.samples);
+        assert_eq!(job.cut.audio.iter().filter(|&&v| v==0.4).count(),30*FRAME_SAMPLES);
+    }
+
+    #[test]
+    fn four_short_syllables_survive_spelling_pauses_but_not_a_new_turn() {
+        let (tx, rx) = mpsc::channel();
+        let mut vad = SourceVad::new();
+        let mut at = 0;
+        for pause in [9, 12, 11] {
+            frames(&mut vad, &tx, &mut at, 8, 0.3);
+            frames(&mut vad, &tx, &mut at, pause, 0.0);
+            assert!(rx.try_recv().is_err(), "split at a letter boundary");
+        }
+        frames(&mut vad, &tx, &mut at, 10, 0.3);
+        frames(&mut vad, &tx, &mut at, 18, 0.0);
+        let job = rx.try_recv().expect("finish the acronym");
+        assert_eq!(job.cut.audio.iter().filter(|&&x| x == 0.3).count(), 34 * FRAME_SAMPLES);
+        // When previously separate syllables are joined, keep the full
+        // closing gap for the decoder to hear the last repeated letter.
+        assert!(job.cut.audio.ends_with(&[0.0; 16 * FRAME_SAMPLES]));
         assert!(rx.try_recv().is_err());
     }
 

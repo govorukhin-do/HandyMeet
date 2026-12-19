@@ -78,13 +78,25 @@ function technicalHints(map: Map<string, Item>) {
       name,
       description,
       when,
-      expands: name === "RPA" || name === "CAD",
+      expands: name === "RPA" || name === "CAD" || name === "CAPP",
     };
     for (const alias of aliases) {
       const key = fold(alias);
       if (!map.has(key)) hints.set(key, item);
     }
   }
+  add(
+    "CAPP",
+    "Computer-Aided Process Planning — автоматизированное проектирование технологических процессов. Система помогает выбрать операции, оборудование и порядок изготовления детали. Например, для корпуса она предложит сначала обработать плоскости, затем просверлить отверстия.",
+    [
+      "CAPP",
+      "C A P P",
+      "си эй пи пи",
+      "си-эй-пи-пи",
+      "computer aided process planning",
+      "computer-aided process planning",
+    ],
+  );
   const cad =
     "Computer-Aided Design — автоматизированное проектирование с помощью компьютера. Например, инженер строит модель корпуса и получает по ней чертёж с размерами.";
   add("CAD", cad, [
@@ -364,7 +376,21 @@ export function glossary(dictionary: string) {
   let method: ReturnType<typeof compile> | undefined;
   let probableMethod: ReturnType<typeof compile> | undefined;
   let probableCad: ReturnType<typeof compile> | undefined;
-  function forHint(text: string) {
+  let ambiguous: ReturnType<typeof compile> | undefined;
+  function forHint(text: string, possibleCapp = false) {
+    if (possibleCapp && text === "CAP" && !map.has("cap") && !map.has("capp")) {
+      if (!ambiguous) {
+        const extended = new Map(hints);
+        const item = {
+          name: "CAP",
+          description:
+            "После CAD, возможно, прозвучало CAPP (Computer-Aided Process Planning) — проектирование процесса изготовления детали. CAP с одной P в распределённых системах означает Consistency, Availability, Partition tolerance.",
+        };
+        extended.set("cap", item);
+        ambiguous = compile(extended);
+      }
+      return ambiguous;
+    }
     // A Cyrillic homophone may also mean a road. Only suggest CAD for a
     // direct question about the isolated sound, preserving user aliases.
     const spokenCad =
@@ -461,7 +487,8 @@ function compile(map: Map<string, Item>) {
         found.get("SOLID")?.description === solidDefinition ||
         found.get("RICE")?.description === riceDefinition ||
         found.get("RPA")?.expands === true ||
-        found.get("CAD")?.expands === true,
+        found.get("CAD")?.expands === true ||
+        found.get("CAPP")?.expands === true,
     };
   }
   function explain(

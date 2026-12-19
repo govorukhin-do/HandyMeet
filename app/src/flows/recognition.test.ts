@@ -619,3 +619,100 @@ test("для ситуации действуют ограничения, отм�
   await stop;
   await assert.rejects(run());
 });
+
+test("spelling across ASR boundaries preserves both final Ps and the source turns", async () => {
+  for (const pieces of [
+    ["C. A!", "пи.", "Пи!"],
+    ["си", "эй.", "пи-пи"],
+    ["C A P P"],
+    ["Си-эй-пи-пи"],
+    ["C.A.", "P.P."],
+  ]) {
+    const { flow, requests, saved } = fixture("hybrid", async () => []);
+    await Promise.all(pieces.map((text, i) => flow.receive(row(i + 1, text))));
+    const cards = flow.getSnapshot().results;
+    assert.equal(cards.length, 1, pieces.join(" / "));
+    assert.match(cards[0].text, /^CAPP\nComputer-Aided Process Planning/u);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(
+      saved.filter((x) => x.kind === "transcript").map((x) => x.text),
+      pieces,
+    );
+  }
+});
+
+test("a manufacturing expansion disambiguates spelling, never a standalone CAP", async () => {
+  const { flow, requests } = fixture("hybrid", async () => []);
+  await flow.receive(row(1, "Речь про computer aided process planning."));
+  assert.match(flow.getSnapshot().results[0]?.text ?? "", /CAPP/);
+  await flow.receive(row(2, "CAP."));
+  await Promise.all(
+    ["C A", "Пи", "И!"].map((text, i) => flow.receive(row(i + 3, text))),
+  );
+  assert.equal(requests.length, 0);
+  const other = fixture("hybrid", async () => ["CAP"]);
+  await other.flow.receive(row(1, "Теорема CAP про распределённые системы."));
+  assert.doesNotMatch(JSON.stringify(other.flow.getSnapshot().results), /CAPP/);
+  assert.equal(other.requests.length, 1);
+});
+
+test("do not join letters across long gaps, different speakers or sources", async () => {
+  for (const change of [
+    { speaker_id: "b" },
+    { source: "microphone" as const },
+    { start_ms: 15000, end_ms: 16000 },
+    { meeting_id: 89 },
+  ]) {
+    const { flow } = fixture("local", async () => []);
+    await flow.receive(row(1, "C A."));
+    await flow.receive({ ...row(2, "пи пи."), ...change });
+    assert.doesNotMatch(JSON.stringify(flow.getSnapshot().results), /CAPP/);
+  }
+});
+
+test("a new spelled identifier sends only the complete term for explanation", async () => {
+  const { flow, requests } = fixture("hybrid", async () => []);
+  await Promise.all(
+    ["эй", "би", "си", "ди"].map((text, i) => flow.receive(row(i + 1, text))),
+  );
+  assert.equal(requests.length, 1);
+  const messages = requests[0].messages as { content: string }[];
+  assert.deepEqual(JSON.parse(messages[1].content), {
+    context: "",
+    text: "ABCD",
+  });
+});
+
+test("after CAD treat a noisy doubled ending as uncertain, offer CAPP without overwriting CAP", async () => {
+  const { flow, requests } = fixture("hybrid", async () => []);
+  await flow.receive(row(1, "Системы CAD для проектирования."));
+  await flow.receive(row(2, "Ди пи-пи."));
+  await flow.receive(row(3, "CAP"));
+  const cards = flow.getSnapshot().results;
+  const card = cards[cards.length - 1];
+  assert.match(card?.text ?? "", /возможно.*CAPP/u);
+  assert.equal(requests.length, 0);
+});
+test("switching off hints discards buffered letters", async () => {
+  const { flow, requests } = fixture("hybrid", async () => []);
+  await flow.receive(row(1, "Си эй."));
+  flow.setActive([]);
+  flow.setActive(["terms"]);
+  await flow.receive(row(2, "Пи пи."));
+  assert.equal(requests.length, 0);
+  assert.equal(flow.getSnapshot().results.length, 0);
+});
+test("direct spoken questions about two letters still work", async () => {
+  const { flow, requests } = fixture("hybrid", async () => []);
+  await flow.receive(row(1, "Что такое ю икс?"));
+  assert.match(JSON.stringify([requests, flow.getSnapshot().results]), /UX/);
+});
+
+test("a stray suffix after process planning is not a separate application, but a direct question remains searchable", async () => {
+  const { flow, requests } = fixture("hybrid", async () => ["App"]);
+  await flow.receive(row(1, "CAPP"));
+  await flow.receive(row(2, "App."));
+  assert.equal(requests.length, 0);
+  await flow.receive(row(3, "Что такое App?"));
+  assert.equal(requests.length, 1);
+});
