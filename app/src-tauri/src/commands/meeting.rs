@@ -100,17 +100,14 @@ pub fn meeting_set_assistant(
 
 #[tauri::command]
 #[specta::specta]
-pub fn meeting_get_summary_focus(app: AppHandle) -> Result<String, String> {
-    Ok(meeting_manager(&app)?.preference("summary_focus")?.unwrap_or_default())
+pub fn meeting_get_summary_focus(app: AppHandle, meeting_id: i64) -> Result<String, String> {
+    meeting_manager(&app)?.summary_focus(meeting_id, None)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn meeting_set_summary_focus(app: AppHandle, focus: String) -> Result<(), String> {
-    if focus.chars().count() > 400 {
-        return Err("До 400 символов в настройке итогов".into());
-    }
-    meeting_manager(&app)?.save_preference("summary_focus", focus.trim())
+pub fn meeting_set_summary_focus(app: AppHandle, meeting_id: i64, focus: String) -> Result<(), String> {
+    meeting_manager(&app)?.summary_focus(meeting_id, Some(&focus)).map(|_| ())
 }
 
 #[tauri::command]

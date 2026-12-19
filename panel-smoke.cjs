@@ -80,7 +80,7 @@ const state = (globalThis.sim = {
       export const commands={
         listMeetings:async()=>ok([{id:7,status:'done',title:'Архивный пример',started_at:2000,ended_at:6000,utterance_count:1}]),getMeeting:async id=>ok({id,title:'Архивный пример',status:'done',speakers:[],utterances:[],notes:{summary:'Готово',tasks:[],agreements:[],decisions:[],action_items:[]}}), getActiveMeeting:async()=>{await new Promise(done=>sim.initialized=done);return ok(null)}, getMeetingYourName:async()=>ok('Me'),
         listSystemAudioDevices:async()=>ok([]),setMeetingYourName:async()=>ok(null),
-        startMeeting:async(opts)=>{sim.cloud=opts.use_codex;sim.starts++;return ok({id:42,title:'Demo',notes:{},status:'recording',started_at:Date.now(),speakers:[],utterances:[]})},
+        startMeeting:async(opts)=>{sim.cloud=opts.use_codex;sim.startFocus=opts.summary_focus;sim.starts++;return ok({id:42,title:'Demo',notes:{},status:'recording',started_at:Date.now(),speakers:[],utterances:[]})},
         stopMeeting:async()=>{sim.ends++;return ok({id:42,status:"done",speakers:[],utterances:[],title:"Demo",notes:{summary:'Изменить план',agreements:['Согласовали поставку'],decisions:[],tasks:[{text:'Заказать коробки',context:'Для образцов',utterance_id:13,speaker:'Лена',owner:'Лена',deadline:'к среде',start_ms:1250}],action_items:[],method:'model'}})}
       };
       export const getCurrentWebviewWindow=()=>({listen});
@@ -91,8 +91,8 @@ const state = (globalThis.sim = {
       export const events={meetingUtteranceEvent:{listen:async h=>{sim.listeners.add(h);return ()=>sim.listeners.delete(h)}},meetingStateEvent:{listen:async cb=>{sim.stateEvent=cb;return ()=>{}}}};
       export async function invoke(method,args){
         if(method==='example_project')return null;
-        if(method==='meeting_get_summary_focus')return sim.summaryFocus??'Сроки поставки';
-        if(method==='meeting_set_summary_focus'){sim.summaryFocus=args.focus;return;}
+        if(method==='meeting_get_summary_focus'){if(args.meetingId!==42)throw Error('Wrong meeting');return sim.summaryFocus??sim.startFocus;}
+        if(method==='meeting_set_summary_focus'){if(args.meetingId!==42)throw Error('Wrong meeting');sim.summaryFocus=args.focus;return;}
         if(method==='meeting_get_shortcuts')return false;
         if(method==='meeting_wake_panel'){sim.minimized=false;sim.wakes=(sim.wakes??0)+1;return;}
         if(method==='detect_terms')return [];
@@ -208,7 +208,11 @@ const state = (globalThis.sim = {
       .querySelector(".hm-meeting")
       .textContent.includes("Архивный пример"),
   );
-  assert.equal(document.querySelectorAll(".hm-quick-start .hm-mode").length, 3);
+  assert.equal(document.querySelectorAll(".hm-quick-start .hm-mode").length, 2);
+  assert.match(
+    document.querySelector(".hm-mode-summary").textContent,
+    /основные идеи, договорённости и задачи/i,
+  );
   const startButton = document.querySelector(".hm-start");
   assert.ok(
     startButton.parentElement.matches(".hm-start-screen"),
@@ -295,21 +299,8 @@ const state = (globalThis.sim = {
     /Архивный пример/,
   );
   await turn(() => meetingTab().click());
-  await click("[data-configure=regular]");
-  const summaryField = document.querySelector("[data-summary-focus]");
-  assert.ok(summaryField);
-  assert.equal(summaryField.value, "Сроки поставки");
-  await turn(() => {
-    Object.getOwnPropertyDescriptor(
-      window.HTMLTextAreaElement.prototype,
-      "value",
-    ).set.call(summaryField, "Возражения клиентов");
-    summaryField.dispatchEvent(new window.Event("input", { bubbles: true }));
-  });
-  await click("[data-save-summary]");
-  assert.equal(state.summaryFocus, "Возражения клиентов");
-  await click(".hm-scenario-heading button");
-  assert.equal(meetingTab().getAttribute("aria-pressed"), "true");
+  assert.equal(document.querySelector("[data-configure=regular]"), null);
+  assert.equal(document.querySelector("[data-summary-focus]"), null);
   await click("[data-configure=terms]");
   assert.match(
     document.querySelector(".hm-editor").textContent,
@@ -664,6 +655,24 @@ const state = (globalThis.sim = {
   assert.equal(state.ends, 0);
   assert.ok(!find(".hm-panel-bar").hidden);
   assert.equal(document.querySelector(".hm-focus"), null);
+  assert.equal(state.startFocus, "");
+  await click(".hm-tabs button:last-child");
+  const summaryField = document.querySelector("[data-summary-focus]");
+  assert.ok(summaryField);
+  assert.equal(summaryField.value, "");
+  await turn(() => {
+    Object.getOwnPropertyDescriptor(
+      window.HTMLTextAreaElement.prototype,
+      "value",
+    ).set.call(summaryField, "Возражения клиентов");
+    summaryField.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  await click("[data-save-summary]");
+  assert.equal(state.summaryFocus, "Возражения клиентов");
+  await click(".hm-tabs button:first-child");
+  await click(".hm-tabs button:last-child");
+  assert.equal(find("[data-summary-focus]").value, "Возражения клиентов");
+  await click(".hm-tabs button:first-child");
   const checkIndicator = () =>
     assert.equal(
       window.getComputedStyle(

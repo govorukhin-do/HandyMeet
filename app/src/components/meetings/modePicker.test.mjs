@@ -67,12 +67,12 @@ test("all meeting scenarios are visible and configuring a row never toggles it",
   assert.match(html(), /Мой сценарий/);
   assert.match(html(), /Можно выбрать несколько/);
   state.activeIds = ["custom"];
-  for (const id of ["regular", "terms", "ajtb-interview", "custom"]) {
+  for (const id of ["terms", "ajtb-interview", "custom"]) {
     const settings = button("data-configure", id);
     assert.ok(settings["aria-label"]);
     settings.onClick();
   }
-  assert.deepEqual(configured, ["", "terms", "ajtb-interview", "custom"]);
+  assert.deepEqual(configured, ["terms", "ajtb-interview", "custom"]);
   assert.deepEqual(state.activeIds, ["custom"]);
 });
 
@@ -83,11 +83,21 @@ test("switching one scenario preserves others and reset leaves the standard meet
   row("custom").onClick();
   row("ajtb-interview").onClick();
   assert.equal(row("custom")["aria-pressed"], true);
-  assert.match(html(), /Всегда/);
+  assert.match(
+    html(),
+    /В итогах всегда будут основные идеи, договорённости и задачи\./,
+  );
+  assert.doesNotMatch(
+    html(),
+    /Обычная встреча|data-configure="regular"|data-mode="regular"/,
+  );
   row("custom").onClick();
   assert.deepEqual(state.activeIds, ["terms", "ajtb-interview"]);
   assert.equal(row("custom")["aria-pressed"], false);
   button("data-reset-modes", true).onClick();
   assert.deepEqual(state.activeIds, []);
-  assert.match(html(), /Обычная встреча/);
+  assert.match(
+    html(),
+    /В итогах всегда будут основные идеи, договорённости и задачи\./,
+  );
 });

@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { createFlow, type Adapters } from "./engine.ts";
 import {
   validateScenario,
+  meetingSummaryFocus,
+  hints,
   cloneScenario,
   isHintScenario,
   isBuiltIn,
@@ -12,6 +14,16 @@ import {
   type FlowResult,
 } from "./types.ts";
 import { defaultDictionary, glossary } from "./glossary.ts";
+
+test("only selected custom scenarios contribute to this recording's notes", () => {
+  const a = { ...hints, id: "a", summaryFocus: " Risks " };
+  const b = { ...a, id: "b", summaryFocus: "Next meeting" };
+  const builtin = { ...hints, summaryFocus: "Ignored" };
+  assert.equal(meetingSummaryFocus([]), "");
+  assert.equal(meetingSummaryFocus([builtin, a, b, { ...a, id: "c" }]), "Risks\nNext meeting");
+  assert.equal(meetingSummaryFocus([b]), "Next meeting");
+  assert.throws(() => validateScenario({ ...a, summaryFocus: "x".repeat(401) }));
+});
 
 const line: Line = {
   id: 1,

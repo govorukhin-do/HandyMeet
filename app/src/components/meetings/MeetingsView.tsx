@@ -49,6 +49,8 @@ import { useOverlaySetting } from "./HintOverlay";
 import { ModePicker } from "./ModePicker";
 import { AssistantSelector } from "./AssistantSelector";
 import { defaultMode, refineKey, rememberMode } from "../../flows/recognition";
+import { meetingSummaryFocus } from "../../flows/types";
+import { SummaryFocus } from "./SummaryFocus";
 import { NotesView } from "./NotesView";
 import "./meeting.css";
 import { useExplanations } from "./useExplanations";
@@ -229,6 +231,7 @@ export function MeetingsView({
     )
     .reverse();
   const selected = scenarios.filter((s) => activeIds.includes(s.id));
+  const summaryWish = Array.from(meetingSummaryFocus(selected));
   const external = selected.some(needsExternal);
   const progress = usePending(pending || busy > 0);
   const lookups = useMemo(
@@ -363,6 +366,7 @@ export function MeetingsView({
       const mode = defaultMode();
       const m = unwrap(
         await commands.startMeeting({
+          summary_focus: summaryWish.slice(0, 1600).join(""),
           title: t("meeting") + " · " + new Date().toLocaleString(),
           your_name: null,
           system_audio_device: null,
@@ -824,6 +828,13 @@ export function MeetingsView({
               report={report}
               onConfigure={editScenario}
             />
+            {summaryWish.length > 1600 && (
+              <p role="status" className="text-sm text-ink-2">
+                {ru
+                  ? "В итоги попадут первые 1600 символов пожеланий. Их можно изменить во время встречи."
+                  : "Only the first 1600 characters of your requests will be used. You can edit them during the meeting."}
+              </p>
+            )}
             {warning}
             <AssistantSelector />
           </div>
@@ -1031,7 +1042,14 @@ export function MeetingsView({
                 ))}
               </>
             )}
-            {tab === "notes" && <NotesView meeting={active} />}
+            {tab === "notes" && (
+              <>
+                <NotesView meeting={active} />
+                {recording && !history && (
+                  <SummaryFocus key={active.id} meetingId={active.id} />
+                )}
+              </>
+            )}
           </div>
           {speaker && (
             <form

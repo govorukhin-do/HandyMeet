@@ -237,7 +237,13 @@
   background: var(--color-logo-primary);
   color: var(--light-color-logo-stroke);
 }
+.hm-summary-preference label {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+}
 .hm-summary-preference textarea {
+  width: 100%;
   resize: vertical;
 }
 .hm-quick-start,

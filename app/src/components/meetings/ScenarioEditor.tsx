@@ -9,7 +9,6 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { usePending } from "../../flows/usePending";
 import { StepMap } from "./StepMap";
-import { SummaryFocus } from "./SummaryFocus";
 import { appendBranch, type BranchAction } from "./editor";
 import { useTranslation } from "react-i18next";
 import {
@@ -21,9 +20,7 @@ import {
   ArrowLeft,
   BookOpen,
   ChevronRight,
-  History,
   Lightbulb,
-  ListChecks,
   MessagesSquare,
   Workflow,
   type LucideIcon,
@@ -54,7 +51,7 @@ function createStep(name: string): Step {
   };
 }
 
-type Page = "list" | "hints" | "dictionary" | "steps" | "notes";
+type Page = "list" | "hints" | "dictionary" | "steps";
 
 function ScenarioRow({
   label,
@@ -202,9 +199,9 @@ function ExampleProject({ ru }: { ru: boolean }) {
 }
 
 export type ScenarioEditorHandle = { open: (id?: string) => boolean };
-type EditorProps = { openHistory?: () => void; openMeeting?: () => void };
+type EditorProps = { openMeeting?: () => void };
 export const ScenarioEditor = forwardRef<ScenarioEditorHandle, EditorProps>(
-  function ScenarioEditor({ openHistory, openMeeting }, ref) {
+  function ScenarioEditor({ openMeeting }, ref) {
     const returning = useRef(false);
     const [opened, setOpened] = useState<number | null>(null);
     const [collapsed, setCollapsed] = useState(false);
@@ -313,14 +310,12 @@ export const ScenarioEditor = forwardRef<ScenarioEditorHandle, EditorProps>(
       });
     };
     const hintsTitle = ru ? "Подсказки" : "Hints";
-    const notesTitle = ru ? "Итоги и задачи" : "Summary and tasks";
     useImperativeHandle(ref, () => ({
       open(id) {
         const selected = scenarios.find((s) => s.id === id);
         let accepted = false;
         if (id === "terms")
           accepted = page === "hints" || editTerms || switchTo("hints");
-        else if (id === "") accepted = page === "notes" || switchTo("notes");
         else if (id === undefined) accepted = add();
         else if (selected)
           accepted =
@@ -406,14 +401,6 @@ export const ScenarioEditor = forwardRef<ScenarioEditorHandle, EditorProps>(
               );
             })}
           </section>
-          <section>
-            <h2>{ru ? "После встречи" : "After the meeting"}</h2>
-            <ScenarioRow
-              label={notesTitle}
-              icon={ListChecks}
-              onClick={() => switchTo("notes")}
-            />
-          </section>
           <button type="button" className="hm-scenario-new" onClick={add}>
             <Plus size={20} aria-hidden />
             {t("newScenario")}
@@ -458,36 +445,16 @@ export const ScenarioEditor = forwardRef<ScenarioEditorHandle, EditorProps>(
         </div>
       );
     }
-    if (page === "hints" || page === "notes") {
+    if (page === "hints") {
       return (
         <div className="hm hm-editor hm-scenario-detail">
-          {heading(page === "hints" ? hintsTitle : notesTitle)}
-          {page === "hints" ? (
-            <>
-              <ExampleProject ru={ru} />
-              <ScenarioRow
-                label={types.glossary}
-                icon={BookOpen}
-                onClick={() => switchTo("dictionary")}
-              />
-            </>
-          ) : (
-            <>
-              <SummaryFocus onDirty={setDirty} />
-              {openHistory && (
-                <ScenarioRow
-                  label={ru ? "Открыть историю" : "Open history"}
-                  icon={History}
-                  onClick={() => {
-                    if (switchTo("list")) {
-                      returning.current = false;
-                      openHistory();
-                    }
-                  }}
-                />
-              )}
-            </>
-          )}
+          {heading(hintsTitle)}
+          <ExampleProject ru={ru} />
+          <ScenarioRow
+            label={types.glossary}
+            icon={BookOpen}
+            onClick={() => switchTo("dictionary")}
+          />
           {copyButton && <div className="hm-template-copy">{copyButton}</div>}
           {error && (
             <div role="alert" className="hm-error">
@@ -587,6 +554,32 @@ export const ScenarioEditor = forwardRef<ScenarioEditorHandle, EditorProps>(
                           />
                         </label>
                       </div>
+                    </details>
+                    <details className="col-span-2 hm-step-more hm-scenario-summary">
+                      <summary>
+                        {ru ? "Дополнить итоги" : "Add to the summary"}
+                      </summary>
+                      <label>
+                        {ru
+                          ? "Что ещё отметить в этом сценарии?"
+                          : "What else should this scenario highlight?"}
+                        <textarea
+                          rows={3}
+                          maxLength={400}
+                          value={draft.summaryFocus ?? ""}
+                          placeholder={
+                            ru
+                              ? "Например, почему клиент выбрал наш продукт"
+                              : "For example, why the customer chose our product"
+                          }
+                          onChange={(e) =>
+                            modify({
+                              ...draft,
+                              summaryFocus: e.currentTarget.value || undefined,
+                            })
+                          }
+                        />
+                      </label>
                     </details>
                   </div>
                 )}

@@ -25,32 +25,28 @@ export function NotesView({ meeting }: { meeting: MeetingRecord }) {
           : "Ideas, agreements and tasks will appear after the meeting."}
       </p>
     );
-  if (!notes.summary && !tasks.length && !agreements.length && !legacy.length)
-    return (
-      <p className="text-sm text-ink-2">
-        {ru
-          ? "Для этой встречи нет сохранённых итогов."
-          : "No saved notes for this meeting."}
-      </p>
-    );
   return (
     <div className="hm-notes space-y-4 text-sm select-text break-words">
-      {notes.summary && (
-        <section className="space-y-1.5">
-          <h2 className="flex items-center gap-2 font-semibold">
-            <Lightbulb size={16} className="text-moss" />
-            {ru ? "Основные идеи" : "Key ideas"}
-          </h2>
+      <section className="space-y-1.5">
+        <h2 className="flex items-center gap-2 font-semibold">
+          <Lightbulb size={16} className="text-moss" />
+          {ru ? "Основные идеи" : "Key ideas"}
+        </h2>
+        {notes.summary?.trim() ? (
           <p className="whitespace-pre-wrap">{notes.summary}</p>
-          {notes.method === "local" && (
-            <p className="text-xs text-ink-2">
-              {ru
-                ? "Выдержки из разговора. Если модель уточнит итоги, они обновятся здесь."
-                : "Extracts from the conversation. Model refinements will appear here."}
-            </p>
-          )}
-        </section>
-      )}
+        ) : (
+          <p className="text-ink-2 text-xs">
+            {ru ? "Основных идей не найдено." : "No key ideas found."}
+          </p>
+        )}
+        {notes.summary?.trim() && notes.method === "local" && (
+          <p className="text-xs text-ink-2">
+            {ru
+              ? "Выдержки из разговора. Если модель уточнит итоги, они обновятся здесь."
+              : "Extracts from the conversation. Model refinements will appear here."}
+          </p>
+        )}
+      </section>
       <section className="space-y-1.5">
         <h2 className="flex items-center gap-2 font-semibold">
           <Handshake size={16} className="text-moss" />
@@ -107,6 +103,23 @@ export function NotesView({ meeting }: { meeting: MeetingRecord }) {
           </p>
         )}
       </section>
+      {notes.summary_focus?.trim() && (
+        <section className="space-y-1.5">
+          <h2 className="font-semibold">
+            {ru ? "Дополнительно" : "Additional notes"}
+          </h2>
+          <p className="whitespace-pre-wrap text-ink-2">
+            {notes.summary_focus}
+          </p>
+          {notes.extra_summary?.trim() ? (
+            <p className="whitespace-pre-wrap">{notes.extra_summary}</p>
+          ) : (
+            <p className="text-xs text-ink-2">
+              {ru ? "Ответа пока нет." : "No answer yet."}
+            </p>
+          )}
+        </section>
+      )}
     </div>
   );
 }

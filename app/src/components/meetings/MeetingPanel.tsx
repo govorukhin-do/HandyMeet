@@ -228,7 +228,6 @@ export function MeetingPanel() {
       <div className="hm-page" hidden={!editing}>
         <ScenarioEditor
           ref={editor}
-          openHistory={openHistory}
           openMeeting={origin === "history" ? openHistory : openMeeting}
         />
       </div>

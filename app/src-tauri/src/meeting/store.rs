@@ -58,16 +58,27 @@ impl MeetingStore {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS meeting_times ON utterances(meeting_id, start_ms);
-            -- Startup occurs only once in the application that owns this database.
-            -- Preserve completed rows and any turns committed before an interruption.
-            UPDATE meetings
-               SET status = 'done',
-                   ended_at = started_at + COALESCE(
-                       (SELECT MAX(end_ms) FROM utterances WHERE meeting_id = meetings.id), 0)
-             WHERE status IN ('recording', 'processing');",
+            CREATE INDEX IF NOT EXISTS meeting_times ON utterances(meeting_id, start_ms);",
         )?;
 
+        // Only this instance owns the database during startup. Recover from
+        // committed turns, without sending a past meeting to a provider.
+        let interrupted = {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM meetings WHERE status IN ('recording', 'processing')"
+            )?;
+            let ids = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+            ids.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for id in interrupted {
+            let meeting = self.get_meeting(id)?;
+            let end = meeting.utterances.iter().map(|row| row.end_ms).max().unwrap_or(0);
+            let mut notes = super::notes::extract(&meeting.utterances);
+            notes.summary_focus = meeting.notes.summary_focus;
+            if let Err(err) = self.finish_meeting(id, meeting.started_at.saturating_add(end), &notes) {
+                log::warn!("Failed to save recovered notes for meeting {id}: {err}");
+            }
+        }
         Ok(())
     }
 
@@ -90,12 +101,45 @@ impl MeetingStore {
         Ok(())
     }
 
+    pub fn summary_focus(&self, id: i64) -> Result<String> {
+        Ok(self.connect()?.query_row(
+            "SELECT COALESCE(json_extract(notes_json, '$.summary_focus'), '')
+             FROM meetings WHERE id = ?1 AND status = 'recording'",
+            [id], |row| row.get(0),
+        )?)
+    }
+
+    fn checked_focus(focus: &str) -> Result<&str> {
+        let focus = focus.trim();
+        if focus.chars().count() > 1600 {
+            return Err(anyhow!("До 1600 символов в пожеланиях к итогам"));
+        }
+        Ok(focus)
+    }
+
+    pub fn set_summary_focus(&self, id: i64, focus: &str) -> Result<()> {
+        let count = self.connect()?.execute(
+            "UPDATE meetings SET notes_json = json_set(notes_json, '$.summary_focus', ?2)
+             WHERE id = ?1 AND status = 'recording'",
+            params![id, Self::checked_focus(focus)?],
+        )?;
+        if count != 1 {
+            return Err(anyhow!("Запись встречи уже закончилась"));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub fn create_meeting(&self, title: &str, your_name: &str, started_at: i64) -> Result<i64> {
+        self.create_with_focus(title, your_name, started_at, "")
+    }
+
+    pub fn create_with_focus(&self, title: &str, your_name: &str, started_at: i64, focus: &str) -> Result<i64> {
         let conn = self.connect()?;
         conn.execute(
             "INSERT INTO meetings (title, started_at, your_name, status, notes_json)
-             VALUES (?1, ?2, ?3, 'recording', '{}')",
-            params![title, started_at, your_name],
+             VALUES (?1, ?2, ?3, 'recording', json_object('summary_focus', ?4))",
+            params![title, started_at, your_name, Self::checked_focus(focus)?],
         )?;
         // Read it here, before anything else is inserted. `last_insert_rowid` is per connection,
         // not per table, so the INSERT into `speakers` below overwrites it — returning that
@@ -376,6 +420,25 @@ mod tests {
     }
 
     #[test]
+    fn focus_is_scoped_to_one_recording_and_ignores_the_old_global_default(){
+        let (db,_dir)=store();
+        db.set_kv("summary_focus","global").unwrap();
+        let first=db.create_with_focus("Visit","You",100,"Shipping").unwrap();
+        let second=db.create_meeting("Next","You",200).unwrap();
+        assert_eq!(db.summary_focus(first).unwrap(),"Shipping");
+        assert_eq!(db.summary_focus(second).unwrap(),"");
+        db.set_summary_focus(first,"  Follow-up  ").unwrap();
+        assert_eq!(db.get_meeting(first).unwrap().notes.summary_focus,"Follow-up");
+        assert_eq!(db.summary_focus(second).unwrap(),"");
+        db.set_summary_focus(first,"").unwrap();
+        assert_eq!(db.summary_focus(first).unwrap(),"");
+        db.set_status(first,MeetingStatus::Processing).unwrap();
+        assert!(db.set_summary_focus(first,"late").is_err());
+        assert!(db.set_summary_focus(second,&"я".repeat(1601)).is_err());
+        assert!(db.set_summary_focus(999,"bad id").is_err());
+    }
+
+    #[test]
     fn agent_tasks_keep_source_and_do_not_reappear_after_delete() {
         let dir=tempfile::tempdir().unwrap();
         let store=MeetingStore::new(dir.path().into()).unwrap();
@@ -404,7 +467,7 @@ mod tests {
     #[test]
     fn reopen_finishes_interrupted_sessions_at_the_last_saved_turn() {
         let (store, dir) = store();
-        let id = store.create_meeting("Interrupted", "You", 1000).unwrap();
+        let id = store.create_with_focus("Interrupted", "You", 1000, "Risks").unwrap();
         store.insert_utterance(id, "you", "You", AudioSource::Microphone, 0, 850, "Привет").unwrap();
         let empty = store.create_meeting("Empty", "You", 3000).unwrap();
         store.set_status(empty, MeetingStatus::Processing).unwrap();
@@ -416,6 +479,10 @@ mod tests {
         assert_eq!(record.status, MeetingStatus::Done);
         assert_eq!(record.ended_at, Some(1850));
         assert_eq!(record.utterances[0].text, "Привет");
+        assert_eq!(record.notes.summary_focus, "Risks");
+        assert_eq!(record.notes.summary, "Привет");
+        assert_eq!(record.notes.method, "local");
+        assert!(restored.get_meeting(done).unwrap().notes.method.is_empty());
         assert_eq!(restored.get_meeting(empty).unwrap().ended_at, Some(3000));
         assert_eq!(restored.get_meeting(done).unwrap().ended_at, Some(5000));
         drop(restored);

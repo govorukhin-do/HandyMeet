@@ -37,6 +37,8 @@ pub struct MeetingSpeaker {
 #[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
 #[serde(default)]
 pub struct MeetingNotes {
+    pub summary_focus: String,
+    pub extra_summary: String,
     pub method: String,
     pub agreements: Vec<String>,
     pub tasks: Vec<MeetingTask>,
@@ -91,6 +93,8 @@ pub struct MeetingStateEvent {
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 pub struct MeetingStartOptions {
+    #[serde(default)]
+    pub summary_focus: Option<String>,
     #[serde(default)]
     pub use_codex: bool,
     #[serde(default)]

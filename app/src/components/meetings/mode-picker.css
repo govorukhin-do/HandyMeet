@@ -4,6 +4,11 @@
   min-width: 0;
 }
 
+.hm-mode-summary {
+  line-height: 1.4;
+  margin: 0 4px;
+}
+
 .hm-mode-options {
   display: grid;
   gap: var(--mode-gap);
@@ -62,7 +67,7 @@
 }
 
 .hm-mode > svg,
-.hm-mode-base small,
+.hm-mode-summary,
 .hm-mode-settings,
 .hm-mode-actions {
   color: color-mix(in srgb, var(--color-text) 73%, var(--color-background));
@@ -76,7 +81,7 @@
   border-radius: 6px;
 }
 
-.hm-mode-base small,
+.hm-mode-summary,
 .hm-mode-actions {
   font-size: 14px;
   font-weight: 450;
@@ -152,7 +157,7 @@
     font-size: 16px;
     gap: 9px;
   }
-  .hm-mode-base small,
+  .hm-mode-summary,
   .hm-mode-actions {
     font-size: 13px;
   }

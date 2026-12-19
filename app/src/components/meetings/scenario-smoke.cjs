@@ -62,7 +62,7 @@ test("Сценарии открываются списком, редактор �
         const meet=${JSON.stringify(ru)};
         export const useTranslation=()=>({t:(key)=>meet[key],i18n:{language:"ru"}});
         export const events={};
-        export const invoke=async (command,args)=>{ if(command==="example_project")return window.project(args.action);if(command==="meeting_get_summary_focus")return "";if(command==="meeting_set_summary_focus")return;throw Error("No native calls in this test") };
+        export const invoke=async (command,args)=>{ if(command==="example_project")return window.project(args.action);throw Error("No native calls in this test") };
       `,
           }));
         },
@@ -77,7 +77,6 @@ test("Сценарии открываются списком, редактор �
   );
   const { act, createElement, createRoot, ScenarioEditor, flow } = mod.exports;
   const root = createRoot(document.getElementById("root"));
-  let historyCalls = 0;
   const click = async (label) => {
     const b = Array.from(document.querySelectorAll("button")).find(
       (b) =>
@@ -88,21 +87,32 @@ test("Сценарии открываются списком, редактор �
     await act(async () => b.click());
   };
   try {
-    await act(async () =>
-      root.render(
-        createElement(ScenarioEditor, { openHistory: () => historyCalls++ }),
-      ),
-    );
+    await act(async () => root.render(createElement(ScenarioEditor)));
     function expectList() {
       assert.equal(
         document.querySelectorAll("input, textarea, select").length,
         0,
         "Поля редактора и словаря не должны выводиться на первом экране",
       );
-      assert.match(
+      assert.match(document.body.textContent, /Во время встречи/);
+      assert.doesNotMatch(
         document.body.textContent,
-        /Во время встречи.*После встречи/,
+        /После встречи|Итоги и задачи/,
       );
+    }
+    async function changeSummary(value) {
+      const toggle = document.querySelector(".hm-scenario-summary summary");
+      assert.equal(toggle.textContent.trim(), "Дополнить итоги");
+      const field = document.querySelector(".hm-scenario-summary textarea");
+      assert.equal(field.maxLength, 400);
+      if (!toggle.parentElement.open) await act(async () => toggle.click());
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          window.HTMLTextAreaElement.prototype,
+          "value",
+        ).set.call(field, value);
+        field.dispatchEvent(new window.Event("input", { bubbles: true }));
+      });
     }
     expectList();
     const originals = JSON.stringify(flow.getSnapshot().scenarios);
@@ -112,7 +122,18 @@ test("Сценарии открываются списком, редактор �
         !document.querySelector(".hm-fields, footer, .hm-step-actions"),
         "Шаблон открывается только для просмотра",
       );
+      assert.equal(document.querySelector(".hm-scenario-summary"), null);
       await click("Создать копию");
+      assert.equal(document.querySelector(".hm-scenario-summary").open, false);
+      assert.equal(
+        document.querySelector(".hm-scenario-summary textarea").value,
+        "",
+      );
+      const topic =
+        label === "Подсказки"
+          ? "Собрать новые термины"
+          : "Выписать причины выбора";
+      await changeSummary(topic);
       const name = document.querySelector(".hm-fields input").value;
       assert.ok(name.startsWith(label) && name !== label);
       assert.ok(document.querySelector(".hm-step-map"));
@@ -123,7 +144,16 @@ test("Сценарии открываются списком, редактор �
       await click("К схеме");
       await click(ru.save);
       await click("Назад");
-      assert.ok(flow.getSnapshot().scenarios.some((s) => s.name === name));
+      assert.equal(
+        flow.getSnapshot().scenarios.find((s) => s.name === name).summaryFocus,
+        topic,
+      );
+      await click(name);
+      assert.equal(
+        document.querySelector(".hm-scenario-summary textarea").value,
+        topic,
+      );
+      await click("Назад");
       assert.equal(
         JSON.stringify(flow.getSnapshot().scenarios.slice(0, 2)),
         originals,
@@ -193,10 +223,18 @@ test("Сценарии открываются списком, редактор �
     await click("Назад");
     await click("Назад");
     expectList();
-    await click("Итоги и задачи");
-    await click("Открыть историю");
-    assert.equal(historyCalls, 1);
-    if (!document.querySelector(".hm-scenario-list")) await click("Назад");
+    const copies = flow.getSnapshot().scenarios.slice(2);
+    assert.equal(copies[0].summaryFocus, "Выписать причины выбора");
+    assert.equal(copies[1].summaryFocus, "Собрать новые термины");
+    await click(copies[0].name);
+    await changeSummary("");
+    await click(ru.save);
+    await click("Назад");
+    assert.ok(!flow.getSnapshot().scenarios[2].summaryFocus);
+    assert.equal(
+      flow.getSnapshot().scenarios[3].summaryFocus,
+      "Собрать новые термины",
+    );
     await click("Новый сценарий");
     assert.ok(document.querySelector(".hm-fields"));
     await click("Назад");
@@ -283,30 +321,7 @@ test("Сценарии открываются списком, редактор �
     await click("Назад");
     assert.equal(meetings, 1);
     await act(async () => {
-      assert.ok(editor.current.open(""));
-    });
-    assert.match(document.body.textContent, /Итоги и задачи/);
-    const focus = document.querySelector("[data-summary-focus]");
-    assert.ok(focus);
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        window.HTMLTextAreaElement.prototype,
-        "value",
-      ).set.call(focus, "Выделить решения");
-      focus.dispatchEvent(new window.Event("input", { bubbles: true }));
-    });
-    await click("Назад");
-    assert.equal(meetings, 1);
-    assert.equal(
-      document.querySelector("[data-summary-focus]").value,
-      "Выделить решения",
-    );
-    await act(async () =>
-      document.querySelector("[data-save-summary]").click(),
-    );
-    await click("Назад");
-    assert.equal(meetings, 2);
-    await act(async () => {
+      assert.equal(editor.current.open(""), false);
       assert.ok(editor.current.open(stored.id));
     });
     await act(async () => document.querySelector(".hm-node").click());

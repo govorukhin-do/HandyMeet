@@ -227,6 +227,17 @@ impl MeetingManager {
         self.save_preference("your_name", name.trim())
     }
 
+    pub(crate) fn summary_focus(&self, id: i64, change: Option<&str>) -> Result<String, String> {
+        // Serialize the last edit with stop, which takes the same session lock.
+        let session = self.session.lock().unwrap();
+        crate::meeting::control::require_active(session.as_ref().map(|live| live.meeting_id), id)?;
+        let store = self.store.lock().unwrap();
+        if let Some(value) = change {
+            store.set_summary_focus(id, value).map_err(|e| e.to_string())?;
+        }
+        store.summary_focus(id).map_err(|e| e.to_string())
+    }
+
     pub fn start_meeting(&self, options: MeetingStartOptions) -> Result<MeetingRecord, String> {
         let mut session_guard = self.session.lock().unwrap();
         let audio = self.app_handle.try_state::<Arc<AudioRecordingManager>>()
@@ -289,7 +300,7 @@ impl MeetingManager {
             .store
             .lock()
             .unwrap()
-            .create_meeting(&title, &your_name, started_at)
+            .create_with_focus(&title, &your_name, started_at, options.summary_focus.as_deref().unwrap_or(""))
         {
             Ok(id) => id,
             Err(err) => {
@@ -710,7 +721,9 @@ fn finalize_meeting(
             row.text = text;
         }
     }
-    let notes = notes::extract(&meeting.utterances);
+    let focus = meeting.notes.summary_focus.clone();
+    let mut notes = notes::extract(&meeting.utterances);
+    notes.summary_focus = focus.clone();
     let ended_at = started_at
         + meeting
             .utterances
@@ -728,7 +741,6 @@ fn finalize_meeting(
     if meeting.utterances.is_empty() || crate::provider::shutting_down() {
         return;
     }
-    let focus = manager.preference("summary_focus").ok().flatten().unwrap_or_default();
     // Never wait for the language model while the capture worker is joining.
     let app = app.clone();
     tauri::async_runtime::spawn(async move {

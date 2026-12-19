@@ -337,6 +337,10 @@
   font-size: 0.84rem;
   color: var(--color-ink-2);
 }
+.hm-scenario-summary textarea {
+  resize: vertical;
+  line-height: 1.45;
+}
 .hm-step-form {
   scroll-margin-block: 10px;
 }

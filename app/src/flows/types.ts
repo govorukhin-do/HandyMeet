@@ -24,6 +24,7 @@ export type Step = {
   hintStyle?: HintStyle;
 };
 export type Scenario = {
+  summaryFocus?: string;
   id: string;
   name: string;
   source: Line["source"] | "both";
@@ -101,6 +102,9 @@ export function endpoint(step: Step) {
   return url.href;
 }
 export function validateScenario(s: Scenario) {
+  if (s.summaryFocus !== undefined &&
+      (typeof s.summaryFocus !== "string" || s.summaryFocus.length > 400))
+    throw Error("До 400 символов в пожелании к итогам сценария");
   if (!validId(s.id) || !s.name?.trim())
     throw Error("Укажите название сценария");
   if (!["system", "microphone", "both"].includes(s.source))
@@ -162,6 +166,16 @@ export const defaultScenarios: Scenario[] = [hints, interview];
 
 export function isBuiltIn(id: string) {
   return id === hints.id || id === interview.id;
+}
+
+// Snapshot once at start. Later scenario switches must not overwrite live edits.
+export function meetingSummaryFocus(selected: Scenario[]) {
+  const wishes = selected.flatMap((s) =>
+    !isBuiltIn(s.id) && typeof s.summaryFocus === "string"
+      ? [s.summaryFocus.trim()]
+      : [],
+  );
+  return Array.from(new Set(wishes.filter(Boolean))).join("\n");
 }
 
 // A copied hint is an editable assistant step. Changing the processor or

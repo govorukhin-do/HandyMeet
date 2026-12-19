@@ -1,7 +1,6 @@
 import { useTranslation } from "react-i18next";
 import {
   Check,
-  FileText,
   Lightbulb,
   MessagesSquare,
   Settings,
@@ -21,10 +20,6 @@ export function ModePicker({
 }) {
   const ru = useTranslation().i18n.language.startsWith("ru");
   const { scenarios, activeIds } = useFlows();
-  const regular = ru ? "Обычная встреча" : "Regular meeting";
-  const summary = ru
-    ? "Расшифровка и итоги при любом выборе сценариев"
-    : "Transcript and summary included with every scenario";
   function apply(ids: string[]) {
     try {
       select(ids);
@@ -39,7 +34,7 @@ export function ModePicker({
       <button
         type="button"
         className="hm-mode-settings"
-        data-configure={id || "regular"}
+        data-configure={id}
         title={label}
         aria-label={label}
         onClick={() => onConfigure(id)}
@@ -50,18 +45,11 @@ export function ModePicker({
   }
   return (
     <div className="hm-mode-list">
-      <div className="hm-mode-row">
-        <div
-          className="hm-mode hm-mode-base"
-          data-mode="regular"
-          title={summary}
-        >
-          <FileText size={22} aria-hidden />
-          <span>{regular}</span>
-          <small>{ru ? "Всегда" : "Always"}</small>
-        </div>
-        {configure("", regular)}
-      </div>
+      <p className="hm-mode-summary">
+        {ru
+          ? "В итогах всегда будут основные идеи, договорённости и задачи."
+          : "Every summary includes key ideas, agreements and tasks."}
+      </p>
       <div className="hm-mode-actions">
         <span>
           {ru ? "Можно выбрать несколько" : "Choose multiple scenarios"}
