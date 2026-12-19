@@ -39,12 +39,15 @@ test("named requests are visible while waiting but local dictionary hits never q
   const firstRun = flow.receive(line);
   const secondRun = flow.receive(second);
   await flow.receive({ ...line, id: 3, text: "Вебхук" });
-  assert.equal(replies.length, 1);
-  assert.deepEqual(pending(), [line, second]);
+  assert.equal(replies.length, 2);
+  assert.deepEqual(pending(), [
+    { ...line, label: "XYZ" },
+    { ...second, label: "квантование" },
+  ]);
   replies[0](answer("Объяснение"));
   await firstRun;
   await tick();
-  assert.deepEqual(pending(), [second]);
+  assert.deepEqual(pending(), [{ ...second, label: "квантование" }]);
   replies[1](answer("[SKIP]"));
   await secondRun;
   assert.deepEqual(pending(), []);
@@ -58,11 +61,14 @@ test("hint lookup belongs to its own meeting and clears on error and cancellatio
   const first = flow.receive(line);
   const second = flow.receive(other);
   await tick();
-  assert.deepEqual(pending(), [line, other]);
+  assert.deepEqual(pending(), [
+    { ...line, label: "XYZ" },
+    { ...other, label: "XYZ" },
+  ]);
   replies[0]("invalid JSON");
   await first;
   assert.equal(flow.getSnapshot().results[0].status, "error");
-  assert.deepEqual(pending(), [other]);
+  assert.deepEqual(pending(), [{ ...other, label: "XYZ" }]);
   flow.cancel(6);
   await second;
   assert.deepEqual(pending(), []);
@@ -115,8 +121,8 @@ test("A direct question bypasses ordinary speech and shows the full queue, inclu
   await tick();
   assert.equal(
     replies.length,
-    2,
-    "one background and one dedicated term request",
+    3,
+    "one background and two independent term requests",
   );
   assert.deepEqual(
     pending().map((l) => l.id),
@@ -143,7 +149,7 @@ test("Drop pending terms immediately when changing active scenarios", async (t) 
     (l) => flow.receive(l),
   );
   await tick();
-  assert.equal(replies.length, 1);
+  assert.equal(replies.length, 2);
   assert.equal(pending().length, 2);
   flow.setActive([]);
   await Promise.all(requests);

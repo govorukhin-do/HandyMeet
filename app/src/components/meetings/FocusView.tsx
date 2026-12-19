@@ -16,9 +16,9 @@ import {
 } from "lucide-react";
 import type { FlowResult, Line } from "../../flows/types.ts";
 import type { MeetingRecord } from "@/bindings";
-import { lookupTerm } from "../../flows/lookupTerms";
 import { selectCards, type Cards } from "./focus";
 import { usePending } from "../../flows/usePending";
+import { selectedTerm } from "./termSelection.ts";
 import "./focus.css";
 
 type Action = (action: "pin" | "dismiss", row: FlowResult) => void;
@@ -130,6 +130,8 @@ type Props = {
   muted: boolean;
   overlay: { checked: boolean; change: (value: boolean) => void };
   lookups: Line[];
+  cancelLookup: (line: Line) => void;
+  searchTerm: (line: Line, term: string) => void;
   failure: string;
 };
 
@@ -160,7 +162,7 @@ function TurnPreview({
         <b data-source={line.source}>
           {line.source === "microphone" ? (ru ? "Я" : "Me") : line.speaker_name}
         </b>{" "}
-        {line.text}
+        <span data-line-id={line.id}>{line.text}</span>
       </p>
       {clipped && (
         <button
@@ -174,6 +176,174 @@ function TurnPreview({
       )}
     </div>
   );
+}
+
+const sizeKey = "handymeet.transcriptHeight";
+
+function useTranscriptHeight(pinned: boolean) {
+  const [viewport, setViewport] = useState(window.innerHeight);
+  useEffect(() => {
+    const resize = () => setViewport(window.innerHeight);
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+  // Preserve room for the toolbar, pending chips and a readable hint even
+  // at the minimum Tauri height. A pinned card takes an additional row.
+  const min = 44;
+  const max = Math.max(min, viewport - (pinned ? 348 : 256));
+  const clamp = (height: number) =>
+    Math.min(max, Math.max(min, Math.round(height)));
+  const [preferred, setPreferred] = useState<number | null>(() => {
+    const stored = Number(localStorage.getItem(sizeKey));
+    return stored > 0 && Number.isFinite(stored) ? stored : null;
+  });
+  const height = clamp(preferred ?? (viewport <= 540 ? 44 : 89));
+  const drag = useRef<{
+    id: number;
+    y: number;
+    height: number;
+    original: number | null;
+  } | null>(null);
+  const save = (value: number | null) => {
+    setPreferred(value);
+    if (value === null) localStorage.removeItem(sizeKey);
+    else localStorage.setItem(sizeKey, String(value));
+  };
+  const ru = useTranslation().i18n.language.startsWith("ru");
+  const divider = (
+    <div
+      className="hm-transcript-size"
+      tabIndex={0}
+      role="separator"
+      aria-label={ru ? "Высота расшифровки" : "Transcript height"}
+      aria-orientation="horizontal"
+      aria-controls="hm-transcript"
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={height}
+      aria-valuetext={ru ? height + " пикс." : height + " px"}
+      title={
+        ru
+          ? "Потяните для изменения высоты. Двойной щелчок вернёт исходный размер"
+          : "Drag to resize. Double-click to reset"
+      }
+      onDoubleClick={() => save(null)}
+      onKeyDown={(event) => {
+        const sizes: Record<string, number | null> = {
+          ArrowUp: clamp(height - 22),
+          ArrowDown: clamp(height + 22),
+          Home: min,
+          End: max,
+          Enter: null,
+        };
+        if (!Object.prototype.hasOwnProperty.call(sizes, event.key)) return;
+        event.preventDefault();
+        save(sizes[event.key]);
+      }}
+      onPointerDown={(event) => {
+        if (event.button !== 0 || drag.current) return;
+        event.preventDefault();
+        drag.current = {
+          id: event.pointerId,
+          y: event.clientY,
+          height,
+          original: preferred,
+        };
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+      }}
+      onPointerMove={(event) => {
+        const start = drag.current;
+        if (start && start.id === event.pointerId)
+          setPreferred(clamp(start.height + event.clientY - start.y));
+      }}
+      onPointerUp={(event) => {
+        const start = drag.current;
+        if (!start || start.id !== event.pointerId) return;
+        drag.current = null;
+        save(
+          event.clientY === start.y
+            ? start.original
+            : clamp(start.height + event.clientY - start.y),
+        );
+      }}
+      onLostPointerCapture={() => {
+        if (drag.current) setPreferred(drag.current.original);
+        drag.current = null;
+      }}
+    />
+  );
+  return { divider, height, adjusted: preferred !== null };
+}
+
+type PickedTerm = {
+  id: number;
+  term: string;
+  x: number;
+  y: number;
+  detail: boolean;
+};
+function useTermSelection(meetingId: number, reading: Line | null) {
+  const [picked, setPicked] = useState<PickedTerm | null>(null);
+  useLayoutEffect(() => {
+    setPicked(null);
+    const clear = () => setPicked(null);
+    const update = () => {
+      const selection = window.getSelection();
+      if (!selection || selection.isCollapsed || selection.rangeCount !== 1)
+        return clear();
+      const range = selection.getRangeAt(0);
+      const start = range.startContainer;
+      const el = (
+        start instanceof window.Element ? start : start.parentElement
+      )?.closest<HTMLElement>("[data-line-id]");
+      if (!el || !el.contains(range.endContainer) || !el.closest(".hm-focus"))
+        return clear();
+      const prefix = range.cloneRange();
+      prefix.selectNodeContents(el);
+      prefix.setEnd(range.startContainer, range.startOffset);
+      const startOffset = prefix.toString().length;
+      const term = selectedTerm(
+        el.textContent ?? "",
+        startOffset,
+        startOffset + range.toString().length,
+      );
+      if (!term) return clear();
+      const inDetail = !!el.closest(".hm-turn-detail");
+      if (!!reading !== inDetail) return clear();
+      const rect =
+        range.getBoundingClientRect?.() ?? el.getBoundingClientRect();
+      // Leave the top toolbar (including Stop) accessible.
+      const y = rect.top > 98 ? rect.top - 46 : rect.bottom + 6;
+      setPicked({
+        id: Number(el.dataset.lineId),
+        term,
+        detail: inDetail,
+        x: Math.max(
+          84,
+          Math.min(window.innerWidth - 84, rect.left + rect.width / 2),
+        ),
+        y: Math.max(4, Math.min(window.innerHeight - 46, y)),
+      });
+    };
+    const onScroll = (event: Event) => {
+      if (
+        event.target instanceof window.Element &&
+        event.target.closest(".hm-focus-turns, .hm-turn-detail")
+      )
+        clear();
+    };
+    document.addEventListener("selectionchange", update);
+    document.addEventListener("pointerup", update);
+    window.addEventListener("resize", clear);
+    document.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("selectionchange", update);
+      document.removeEventListener("pointerup", update);
+      window.removeEventListener("resize", clear);
+      document.removeEventListener("scroll", onScroll, true);
+    };
+  }, [meetingId, reading]);
+  return { picked, clearPicked: () => setPicked(null) };
 }
 
 export function FocusView({
@@ -190,6 +360,8 @@ export function FocusView({
   muted,
   overlay,
   lookups,
+  cancelLookup,
+  searchTerm,
   failure,
 }: Props) {
   const ru = useTranslation().i18n.language.startsWith("ru");
@@ -201,6 +373,9 @@ export function FocusView({
     [meeting.utterances],
   );
   const feed = useRef<HTMLDivElement>(null);
+  const [reading, setReading] = useState<Line | null>(null);
+  const detail = useRef<HTMLDialogElement>(null);
+  const { picked, clearPicked } = useTermSelection(meeting.id, reading);
   const [following, setFollowing] = useState(true);
   const jumpToLatest = () => {
     const el = feed.current;
@@ -208,7 +383,7 @@ export function FocusView({
     setFollowing(true);
   };
   useLayoutEffect(() => {
-    if (!following) return;
+    if (!following || picked || reading) return;
     const el = feed.current;
     if (!el) return;
     const follow = () => {
@@ -219,9 +394,7 @@ export function FocusView({
     const observer = new ResizeObserver(follow);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [lines, following]);
-  const [reading, setReading] = useState<Line | null>(null);
-  const detail = useRef<HTMLDialogElement>(null);
+  }, [lines, following, picked, reading]);
   useLayoutEffect(() => {
     if (reading) detail.current?.showModal();
   }, [reading]);
@@ -234,6 +407,42 @@ export function FocusView({
     pinned.findIndex((row) => row.id === pinId),
   );
   const current = pinned[index];
+  const { divider, height, adjusted } = useTranscriptHeight(!!current);
+  const split = mode !== "transcript" || !!current || fresh.length > 0;
+  const tooLong = !!picked && picked.term.length > 120;
+  const searchButton = picked && (
+    <button
+      type="button"
+      className="hm-search-selection"
+      style={{ left: picked.x, top: picked.y }}
+      disabled={tooLong}
+      title={
+        tooLong
+          ? ru
+            ? "Выделите до 120 символов"
+            : "Select up to 120 characters"
+          : picked.term
+      }
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => {
+        const target = lines.find((line) => line.id === picked.id);
+        if (!target || target.meeting_id !== meeting.id) return;
+        searchTerm(target, picked.term);
+        clearPicked();
+        window.getSelection()?.removeAllRanges();
+        if (picked.detail) detail.current?.close();
+      }}
+    >
+      <Search size={16} aria-hidden />
+      {tooLong
+        ? ru
+          ? "До 120 символов"
+          : "Max 120 characters"
+        : ru
+          ? "Искать термин"
+          : "Look up term"}
+    </button>
+  );
   const latest = [...results]
     .reverse()
     .find((row) => row.meetingId === meeting.id && !row.replay && row.visible);
@@ -261,17 +470,7 @@ export function FocusView({
   const back = ru
     ? "Вернуться к встрече без остановки записи"
     : "Return to meeting without stopping recording";
-  const labels = useMemo(() => {
-    const pending = new Map<string, string>();
-    for (const line of lookups) {
-      const name = lookupTerm(line.text);
-      if (!name) continue;
-      const key = name.toLowerCase();
-      if (!pending.has(key)) pending.set(key, name);
-    }
-    return Array.from(pending.values());
-  }, [lookups]);
-  const showLookup = usePending(labels.length > 0);
+  const showLookup = usePending(lookups.length > 0);
   const warning = failure || error?.text;
   const status = paused
     ? ru
@@ -289,7 +488,12 @@ export function FocusView({
           ? "Встреча"
           : "Meeting";
   return (
-    <section className="hm-focus" data-mode={mode} aria-label={status}>
+    <section
+      className="hm-focus"
+      data-mode={mode}
+      data-split={split}
+      aria-label={status}
+    >
       <header data-tauri-drag-region className="hm-focus-bar">
         <GripVertical size={17} />
         <span className={paused ? "hm-focus-dot is-paused" : "hm-focus-dot"} />
@@ -354,6 +558,9 @@ export function FocusView({
       </header>
       <div
         className="hm-focus-turns"
+        id="hm-transcript"
+        data-adjusted={split && adjusted}
+        style={split && adjusted ? { height } : undefined}
         ref={feed}
         tabIndex={0}
         role="log"
@@ -376,6 +583,8 @@ export function FocusView({
           />
         ))}
       </div>
+      {split && divider}
+      {!picked?.detail && searchButton}
       {reading && (
         <dialog
           ref={detail}
@@ -404,54 +613,13 @@ export function FocusView({
                 <X size={22} />
               </button>
             </header>
-            <p>{reading.text}</p>
+            <p>
+              <span data-line-id={reading.id}>{reading.text}</span>
+            </p>
+            {picked?.detail && searchButton}
           </div>
         </dialog>
       )}
-      <div className="hm-lookup-slot">
-        {warning && (
-          <div className="hm-focus-error" role="alert" title={warning}>
-            {warning}
-          </div>
-        )}
-        {showLookup && (labels.length > 0 || !warning) && (
-          <div
-            className="hm-focus-search"
-            role="status"
-            aria-live="polite"
-            aria-atomic="true"
-            title={labels.join(" · ")}
-          >
-            {labels.length ? (
-              <>
-                <Search size={16} aria-hidden />
-                <strong>{ru ? "Ищу" : "Looking up"}</strong>
-                <div
-                  className="hm-lookup-terms"
-                  tabIndex={0}
-                  onWheel={(event) => {
-                    const el = event.currentTarget;
-                    if (
-                      el.scrollWidth > el.clientWidth &&
-                      Math.abs(event.deltaY) > Math.abs(event.deltaX)
-                    )
-                      el.scrollLeft += event.deltaY;
-                  }}
-                >
-                  {labels.map((name) => (
-                    <span key={name}>{name}</span>
-                  ))}
-                </div>
-              </>
-            ) : (
-              <>
-                <Check size={16} aria-hidden />
-                {ru ? "Проверено" : "Checked"}
-              </>
-            )}
-          </div>
-        )}
-      </div>
       {current && (
         <div
           className="hm-focus-pinned"
@@ -485,7 +653,7 @@ export function FocusView({
           !current &&
           !error &&
           !failure &&
-          !(showLookup && labels.length > 0) && (
+          !(showLookup && lookups.length > 0) && (
             <div className="hm-focus-empty">
               <Lightbulb size={26} strokeWidth={1.6} />
               <span>
@@ -503,6 +671,68 @@ export function FocusView({
               </span>
             </div>
           )}
+      </div>
+      <div className="hm-lookup-slot">
+        {warning && (
+          <div className="hm-focus-error" role="alert" title={warning}>
+            {warning}
+          </div>
+        )}
+        {showLookup && (lookups.length > 0 || !warning) && (
+          <div
+            className="hm-focus-search"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+          >
+            {lookups.length ? (
+              <>
+                <Search size={16} aria-hidden />
+                <strong>{ru ? "Ищу" : "Looking up"}</strong>
+                <div
+                  className="hm-lookup-terms"
+                  tabIndex={0}
+                  onWheel={(event) => {
+                    const el = event.currentTarget;
+                    if (
+                      el.scrollWidth > el.clientWidth &&
+                      Math.abs(event.deltaY) > Math.abs(event.deltaX)
+                    )
+                      el.scrollLeft += event.deltaY;
+                  }}
+                >
+                  {lookups.map((line) => {
+                    const name = line.label ?? line.text;
+                    const cancel = ru
+                      ? "Отменить поиск «" + name + "»"
+                      : "Cancel lookup for " + name;
+                    return (
+                      <span
+                        className="hm-lookup-chip"
+                        key={line.id + "-" + name}
+                      >
+                        <span title={name}>{name}</span>
+                        <button
+                          type="button"
+                          title={cancel}
+                          aria-label={cancel}
+                          onClick={() => cancelLookup(line)}
+                        >
+                          <X size={16} aria-hidden />
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <>
+                <Check size={16} aria-hidden />
+                {ru ? "Проверено" : "Checked"}
+              </>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );

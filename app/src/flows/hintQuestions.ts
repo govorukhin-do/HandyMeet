@@ -49,3 +49,30 @@ export function joinQuestion(prefix: Line | undefined, line: Line) {
     return line.text;
   return prefix.text.replace(/[\s?!.…,:-]+$/u, "") + " " + line.text.trim();
 }
+
+// Only the default live assistant uses this filter. An explicit question,
+// selected text and dictionary matches take precedence.
+export function conversationalFragment(text: string) {
+  const words = (text.match(/[\p{L}\p{N}]+/gu) ?? []).join(" ");
+  if (
+    /^(?:что|как|расшифруй(?:те)?|объясни(?:те)?|what|explain|define)\s/iu.test(
+      words,
+    )
+  )
+    return false;
+  if (
+    /^(?:м+г+м*|м+(?: м+)*|mm+|okay|ok|ну|короче|ладно|наверное|например|пример|дальше|так вот|не знаю|подумаю|завершаю|заканчиваю|продолжаем|слушаю|аналитик|менеджер|разработчик|открытая|закрытая|хранилище|спрашивай(?:те)?(?: ч[её] нибудь)?|короче ладно)$/iu.test(
+      words,
+    )
+  )
+    return true;
+  // Keep mixed-language expressions and acronyms even in incomplete sentences.
+  if (/[a-z]|[А-ЯЁ]{2}/u.test(words)) return false;
+  return (
+    /^(?:о|об) \p{L}+ или (?:(?:о|об) )?\p{L}+$/iu.test(words) ||
+    /^(?:[а-яё]+(?:аешь|яешь)|(?:более|менее) [а-яё]+(?:ые|ие))$/iu.test(
+      words,
+    ) ||
+    / (?:про|на|или|и|но|в|с|из|по|для|к|без|например|несколько)$/iu.test(words)
+  );
+}

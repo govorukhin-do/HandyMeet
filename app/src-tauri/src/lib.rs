@@ -833,6 +833,7 @@ pub fn run(cli_args: CliArgs) {
             commands::history::update_recording_retention_period,
             hint::meeting_wake_panel,
             flow::flow_request,
+            flow::flow_cancel_request,
             flow::flow_read,
             flow::flow_append,
             flow::flow_folder,

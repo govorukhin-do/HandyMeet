@@ -23,8 +23,26 @@ export { defaultDictionary, glossary } from "./glossary.ts";
 
 const STORAGE_KEY = "handymeet.flows.v1";
 export const flow = createFlow({
-  request: (url, body, allowExternal, timeoutMs) =>
-    invoke<string>("flow_request", { url, body, allowExternal, timeoutMs }),
+  request: async (url, body, allowExternal, timeoutMs, signal) => {
+    if (signal?.aborted) throw Error("Отменено");
+    const requestId = signal ? crypto.randomUUID() : undefined;
+    const cancel = () =>
+      void invoke<void>("flow_cancel_request", { requestId }).catch(
+        console.error,
+      );
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      return await invoke<string>("flow_request", {
+        url,
+        body,
+        allowExternal,
+        timeoutMs,
+        requestId,
+      });
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
+  },
   append: (meetingId, entry) =>
     invoke<void>("flow_append", { meetingId, entry }),
   read: (meetingId) => invoke<string>("flow_read", { meetingId }),

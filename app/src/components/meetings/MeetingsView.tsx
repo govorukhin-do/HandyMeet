@@ -227,7 +227,10 @@ export function MeetingsView({
   const external = selected.some(needsExternal);
   const progress = usePending(pending || busy > 0);
   const lookups = useMemo(
-    () => pendingHints.filter((line) => line.meeting_id === focusMeeting),
+    () =>
+      pendingHints.filter(
+        (line) => line.meeting_id === focusMeeting && !!line.label,
+      ),
     [pendingHints, focusMeeting],
   );
   const reload = useCallback(
@@ -761,6 +764,10 @@ export function MeetingsView({
         muted={controls.muted}
         overlay={overlay}
         lookups={lookups}
+        cancelLookup={flow.cancelLookup}
+        searchTerm={(line, term) => {
+          void flow.searchTerm(line, term).catch(report);
+        }}
         failure={failure}
       />
     );

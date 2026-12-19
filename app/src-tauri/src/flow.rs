@@ -2,6 +2,45 @@
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn cancelling_one_lookup_drops_only_its_provider_future() {
+        // The receiver models a slow assistant. Dropping it must release
+        // the provider resource even if the assistant never answers.
+        let (first_tx, first_rx) = tokio::sync::oneshot::channel::<String>();
+        let (other_tx, other_rx) = tokio::sync::oneshot::channel::<String>();
+        let first = run_lookup("first".into(), async { Ok(first_rx.await.unwrap()) });
+        let other = run_lookup("other".into(), async { Ok(other_rx.await.unwrap()) });
+        tokio::pin!(first, other);
+        assert!(futures_util::poll!(&mut first).is_pending());
+        assert!(futures_util::poll!(&mut other).is_pending());
+        flow_cancel_request("first".into()).unwrap();
+        assert!(matches!(futures_util::poll!(&mut first), std::task::Poll::Ready(Err(_))),
+                "cancel must interrupt the active provider before it replies");
+        assert!(first_tx.is_closed());
+        assert!(!other_tx.is_closed());
+        other_tx.send("answer".to_owned()).unwrap();
+        assert_eq!(other.await.unwrap(), "answer");
+    }
+
+    #[tokio::test]
+    async fn cancellation_can_overtake_the_lookup_command() {
+        flow_cancel_request("early".into()).unwrap();
+        let result = run_lookup("early".into(), async { Ok("started".into()) }).await;
+        assert!(result.is_err(), "a cancelled lookup must not start its provider");
+    }
+
+    #[tokio::test]
+    async fn duplicate_id_cannot_replace_an_active_lookup_and_dropped_ids_are_released() {
+        let id = "duplicate".to_owned();
+        {
+            let lookup = run_lookup(id.clone(), std::future::pending());
+            tokio::pin!(lookup);
+            assert!(futures_util::poll!(&mut lookup).is_pending());
+            assert!(run_lookup(id.clone(), async { Ok("second".into()) }).await.is_err());
+        }
+        assert_eq!(run_lookup(id, async { Ok("third".into()) }).await.unwrap(), "third");
+    }
+
     #[test]
     fn no_external_calls_by_default() {
         for url in ["http://localhost:11434/v1", "http://127.0.0.1:8080", "http://[::1]:5000"] {
@@ -33,9 +72,86 @@ mod tests {
 }
 
 
+
 use reqwest::{redirect::Policy, Url};
 use serde_json::Value;
 use std::{collections::{HashMap,HashSet}, fs::{self,OpenOptions}, io::Write, path::{Path,PathBuf}, sync::{LazyLock, Mutex}, time::Duration};
+
+use futures_util::future::{AbortHandle, Abortable};
+use std::{collections::VecDeque, time::Instant};
+
+// Track only built-in assistant lookups. Other steps may have side effects
+// and must not be cancelled just because a term was dismissed.
+#[derive(Default)]
+struct Lookups {
+    active: HashMap<String, AbortHandle>,
+    // Tauri may deliver the cancel command before polling the request.
+    // Store only opaque IDs, bounded even when the caller cancels late.
+    early: VecDeque<(String, Instant)>,
+}
+static LOOKUPS: LazyLock<Mutex<Lookups>> = LazyLock::new(Default::default);
+
+fn lookups() -> std::sync::MutexGuard<'static, Lookups> {
+    let mut held = LOOKUPS.lock().unwrap_or_else(|err| err.into_inner());
+    while held.early.front().is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(15)) {
+        held.early.pop_front();
+    }
+    held
+}
+
+fn check_lookup_id(id: &str) -> Result<(), String> {
+    if id.is_empty() || id.len() > 128 {
+        return Err("Неверный идентификатор поиска".into());
+    }
+    Ok(())
+}
+
+struct LookupGuard(String);
+impl Drop for LookupGuard {
+    fn drop(&mut self) {
+        lookups().active.remove(&self.0);
+    }
+}
+
+async fn run_lookup(
+    id: String,
+    request: impl std::future::Future<Output = Result<String, String>>,
+) -> Result<String, String> {
+    check_lookup_id(&id)?;
+    let (abort, registration) = AbortHandle::new_pair();
+    {
+        let mut held = lookups();
+        if let Some(index) = held.early.iter().position(|(key, _)| key == &id) {
+            held.early.remove(index);
+            return Err("Поиск отменён".into());
+        }
+        if held.active.contains_key(&id) {
+            return Err("Поиск с таким идентификатором уже выполняется".into());
+        }
+        held.active.insert(id.clone(), abort);
+    }
+    let _guard = LookupGuard(id);
+    // Dropping the future releases the HTTP client or the kill_on_drop
+    // Codex child. The shared Ollama server stays alive for other requests.
+    Abortable::new(request, registration).await.map_err(|_| "Поиск отменён".to_owned())?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn flow_cancel_request(request_id: String) -> Result<(), String> {
+    check_lookup_id(&request_id)?;
+    let mut held = lookups();
+    if let Some(handle) = held.active.get(&request_id).cloned() {
+        drop(held);
+        handle.abort();
+    } else if !held.early.iter().any(|(key, _)| key == &request_id) {
+        if held.early.len() >= 128 {
+            held.early.pop_front();
+        }
+        held.early.push_back((request_id, Instant::now()));
+    }
+    Ok(())
+}
 
 fn endpoint(raw: &str, external: bool) -> Result<Url,String> {
     let url=Url::parse(raw).map_err(|_|"Неверный адрес обработчика")?;
@@ -49,10 +165,20 @@ fn endpoint(raw: &str, external: bool) -> Result<Url,String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn flow_request(url:String,body:Value,allow_external:bool,timeout_ms:u32)->Result<String,String>{
+pub async fn flow_request(
+    url: String,
+    body: Value,
+    allow_external: bool,
+    timeout_ms: u32,
+    request_id: Option<String>,
+) -> Result<String, String> {
     if url=="http://127.0.0.1:12468/handymeet/assistant" {
         let id=body["meetingId"].as_i64().ok_or("Не указана встреча")?;
-        return crate::provider::route(id,body,timeout_ms).await;
+        let request = crate::provider::route(id, body, timeout_ms);
+        return match request_id {
+            Some(key) => run_lookup(key, request).await,
+            None => request.await,
+        };
     }
     send_request(url,body,allow_external,timeout_ms).await
 }
@@ -226,7 +352,7 @@ fn offline_gemma_smoke(){
         "messages":[{"role":"system","content":"Коротко объясни термин по-русски. Приведи один простой пример."},
                     {"role":"user","content":"Мы используем вебхуки для обработки платежей."}]});
     let response=tauri::async_runtime::block_on(flow_request(
-        "http://127.0.0.1:12468/v1/chat/completions".into(),value,false,90000)).unwrap();
+        "http://127.0.0.1:12468/v1/chat/completions".into(),value,false,90000,None)).unwrap();
     let output:Value=serde_json::from_str(&response).unwrap();
     let text=output["choices"][0]["message"]["content"].as_str().unwrap();
     println!("Synthetic prompt answer: {}",text);

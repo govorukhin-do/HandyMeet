@@ -16,6 +16,14 @@ const state = (globalThis.sim = {
   starts: 0,
   ends: 0,
   journal: [],
+  requests: [],
+  waiting: [],
+  reply() {
+    this.waiting.shift()?.ok();
+  },
+  fail(error) {
+    this.waiting.shift().fail(error);
+  },
   listeners: new Set(),
 });
 (async () => {
@@ -87,8 +95,14 @@ const state = (globalThis.sim = {
         if(method==='meeting_set_assistant')return sim.cloud=args.useCodex;
         if(method==='meeting_set_control')return args;
         if(method==='flow_folder'){sim.folders=(sim.folders??0)+1;return;}
+        if(method==='flow_cancel_request'){
+          const n=sim.waiting.findIndex(row=>row.id===args.requestId);
+          if(n>=0)sim.waiting.splice(n,1)[0].fail(Error("Cancelled"));
+          return;
+        }
         if(method==='flow_request'){
-          if (sim.hold) await new Promise((ok,fail)=>{sim.reply=ok;sim.fail=fail});
+          sim.requests.push(args.body);
+          if (sim.hold) await new Promise((ok,fail)=>sim.waiting.push({ok,fail,id:args.requestId}));
           return JSON.stringify({choices:[{message:{content:sim.answer??'[SKIP]'}}]});
         }
         if(method==='flow_append') sim.journal.push(args.entry);
@@ -482,6 +496,18 @@ const state = (globalThis.sim = {
       ),
     );
   const focus = () => find(".hm-focus");
+  const selectWord = (el, word) =>
+    turn(() => {
+      const selection = window.getSelection();
+      const range = document.createRange();
+      const offset = el.textContent.indexOf(word);
+      assert.ok(offset >= 0, word);
+      range.setStart(el.firstChild, offset);
+      range.setEnd(el.firstChild, offset + word.length);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new window.Event("selectionchange"));
+    });
   const stopInOverlay = async () => {
     const stop = find(".hm-focus-bar .hm-focus-stop");
     assert.equal(stop.getAttribute("aria-label"), "Остановить встречу");
@@ -522,6 +548,16 @@ const state = (globalThis.sim = {
       console.log("PASS stop in transcript-only meeting");
       return;
     }
+    await say(6, "Расскажите про сжатие файлов", "system");
+    state.answer = "Сжатие — Уменьшение размера файлов.";
+    await selectWord(find('.hm-turn-preview [data-line-id="6"]'), "сжатие");
+    await click(".hm-search-selection");
+    assert.equal(focus().dataset.mode, "transcript");
+    assert.equal(focus().dataset.split, "true");
+    assert.match(find(".hm-focus-fresh").textContent, /Уменьшение размера/);
+    await click(".hm-focus-fresh .hm-focus-dismiss");
+    assert.equal(focus().dataset.split, "false");
+    state.answer = "[SKIP]";
     await say(7, "Что означает кэд?", "microphone");
     assert.ok(!document.querySelector(".hm-focus-fresh article"));
     await click(".hm-focus-enable");
@@ -539,8 +575,39 @@ const state = (globalThis.sim = {
     return;
   }
   assert.match(focus().textContent, /Слушаю/);
+  const separator = () => find('.hm-focus [role="separator"]');
+  const splitKey = (key) =>
+    turn(() =>
+      separator().dispatchEvent(
+        new window.KeyboardEvent("keydown", { key, bubbles: true }),
+      ),
+    );
+  const splitHeight = () => Number(separator().getAttribute("aria-valuenow"));
+  const defaultHeight = splitHeight();
+  await splitKey("ArrowDown");
+  assert.ok(
+    splitHeight() > defaultHeight,
+    "Разделитель увеличивает высоту расшифровки",
+  );
+  await splitKey("Home");
+  assert.equal(
+    splitHeight(),
+    Number(separator().getAttribute("aria-valuemin")),
+  );
+  await splitKey("End");
+  assert.equal(
+    splitHeight(),
+    Number(separator().getAttribute("aria-valuemax")),
+  );
+  await turn(() =>
+    separator().dispatchEvent(
+      new window.MouseEvent("dblclick", { bubbles: true }),
+    ),
+  );
+  assert.equal(splitHeight(), defaultHeight);
   const statusBand = find(".hm-lookup-slot");
-  assert.equal(window.getComputedStyle(statusBand).height, "30px");
+  assert.equal(focus().lastElementChild, statusBand, "Чипы находятся внизу");
+  assert.equal(window.getComputedStyle(statusBand).height, "40px");
   assert.ok(window.getComputedStyle(find(".hm-focus-turns")).gridTemplateRows);
   assert.equal(statusBand.querySelectorAll(".lucide-loader-circle").length, 0);
   assert.ok(find(".hm-panel-bar").hidden);
@@ -720,9 +787,44 @@ const state = (globalThis.sim = {
   assert.equal(document.querySelectorAll(".hm-turn-expand").length, 1);
   await click(".hm-turn-expand");
   assert.ok(find(".hm-turn-detail[open]").textContent.includes(longLine));
-  await click(".hm-turn-detail button");
+  await selectWord(find(".hm-turn-detail [data-line-id]"), "про");
+  assert.equal(find(".hm-turn-detail .hm-search-selection").title, "вопросы");
+  assert.equal(
+    find(".hm-turn-detail .hm-search-selection").textContent,
+    "Искать термин",
+  );
+  await selectWord(find(".hm-turn-detail [data-line-id]"), longLine);
+  assert.ok(find(".hm-turn-detail .hm-search-selection").disabled);
+  await click(".hm-turn-detail header button");
   assert.ok(!document.querySelector(".hm-turn-detail[open]"));
   assert.equal(document.querySelectorAll(".hm-focus-turn").length, 10);
+  const pointer = (type, y) =>
+    separator().dispatchEvent(
+      new window.MouseEvent(type, { clientY: y, bubbles: true }),
+    );
+  await turn(() => {
+    pointer("pointerdown", 140);
+    pointer("pointermove", 198);
+    pointer("pointerup", 198);
+  });
+  assert.equal(splitHeight(), defaultHeight + 58, "Граница следует за мышью");
+  assert.equal(
+    window.getComputedStyle(find(".hm-focus-turn")).overflow,
+    "visible",
+  );
+  const resize = (height) =>
+    turn(() => {
+      window.innerHeight = height;
+      window.dispatchEvent(new window.Event("resize"));
+    });
+  const originalHeight = window.innerHeight;
+  await resize(440);
+  assert.ok(
+    splitHeight() <= 100,
+    "Зарезервировано место для закреплённой и новой подсказок",
+  );
+  await resize(originalHeight);
+  assert.equal(splitHeight(), defaultHeight + 58);
   await say(220, "Спасибо", "system");
   assert.equal(feed.scrollTop, 80);
   await click(".hm-jump-latest");
@@ -774,6 +876,11 @@ const state = (globalThis.sim = {
     "**Идемпотентность** — " +
     "Повторное выполнение операции даёт тот же результат. ".repeat(22) +
     "Пример в самом конце.";
+  assert.equal(
+    splitHeight(),
+    defaultHeight + 58,
+    "Высота сохраняется после возврата в оверлей",
+  );
   await say(23, "Что такое идемпотентность?", "system");
   assert.match(find(".hm-focus-fresh strong").textContent, /Идемпотентность/);
   assert.match(
@@ -799,18 +906,26 @@ const state = (globalThis.sim = {
   assert.ok(!searching(), searching()?.textContent);
   await wait(330);
   const slot = find(".hm-lookup-slot");
-  assert.equal(window.getComputedStyle(slot).height, "30px");
+  assert.equal(window.getComputedStyle(slot).height, "40px");
   assert.match(find(".hm-focus-search").textContent, /шардинг/i);
   assert.match(find(".hm-focus-pinned").textContent, /MVP/);
   assert.match(find(".hm-focus-fresh").textContent, /Идемпотентность/);
   assert.ok(!slot.querySelector(".lucide-loader-circle"));
   await say(225, "Что такое фрагментация?", "system");
   assert.match(find(".hm-focus-search").textContent, /шардинг.*фрагментация/i);
-  assert.equal(window.getComputedStyle(slot).height, "30px");
+  assert.equal(window.getComputedStyle(slot).height, "40px");
   assert.equal(
     window.getComputedStyle(find(".hm-lookup-terms")).whiteSpace,
     "nowrap",
   );
+  assert.equal(document.querySelectorAll(".hm-lookup-chip").length, 2);
+  await say(226, "Что такое мультиплексор?", "system");
+  const skipChip = find(
+    '.hm-lookup-chip button[aria-label*="мультиплексор" i]',
+  );
+  await turn(() => skipChip.click());
+  assert.doesNotMatch(slot.textContent, /мультиплексор/i);
+  assert.match(slot.textContent, /шардинг.*фрагментация/i);
   state.answer = "Шардинг — Разделение данных.";
   await turn(() => state.reply());
   assert.match(find(".hm-focus-fresh strong").textContent, /Шардинг/);
@@ -874,6 +989,22 @@ const state = (globalThis.sim = {
     find(".hm-focus-fresh").textContent,
     /CAD.*Computer-Aided Design/s,
   );
+  const target = find('.hm-turn-preview [data-line-id="21"]');
+  const savedText = target.textContent;
+  state.answer = "Текущие вопросы — Выбранный фрагмент.";
+  await selectWord(target, "ущие воп");
+  assert.equal(find(".hm-search-selection").title, "текущие вопросы");
+  assert.equal(find(".hm-search-selection").textContent, "Искать термин");
+  await turn(() =>
+    find(".hm-focus-fresh").dispatchEvent(new window.Event("scroll")),
+  );
+  await click(".hm-search-selection");
+  const request = JSON.stringify(state.requests.at(-1));
+  assert.match(request, /текущие вопросы/i);
+  assert.doesNotMatch(request, /и следующий созвон/);
+  assert.equal(target.textContent, savedText);
+  assert.match(find(".hm-focus-fresh").textContent, /Выбранный фрагмент/);
+  assert.ok(!document.querySelector(".hm-search-selection"));
   await stopInOverlay();
   assert.equal(state.ends, 1);
   assert.ok(!nav().querySelector(".hm-record-dot"));

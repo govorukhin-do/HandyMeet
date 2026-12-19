@@ -1,6 +1,10 @@
 import { lookupTerm } from "./lookupTerms.ts";
 import { upgradePresets } from "./presets.ts";
-import { classifyFragment, joinQuestion } from "./hintQuestions.ts";
+import {
+  classifyFragment,
+  joinQuestion,
+  conversationalFragment,
+} from "./hintQuestions.ts";
 import { assistantUrl } from "./interview.ts";
 import {
   assistantStep,
@@ -33,6 +37,7 @@ export type Adapters = {
     body: Record<string, unknown>,
     allowExternal: boolean,
     timeoutMs: number,
+    signal?: AbortSignal,
   ) => Promise<string>;
   append: (meetingId: number, entry: Record<string, unknown>) => Promise<void>;
   read: (meetingId: number) => Promise<string>;
@@ -88,6 +93,7 @@ type Session = {
   publicContext: Map<string, Line[]>;
   hintHistory: Map<string, HintHistory>;
   switching?: Promise<boolean>;
+  dismissed: Set<string>;
   seen: Set<number>;
   known: Map<string, Set<string>>;
   context: Line[];
@@ -98,6 +104,7 @@ function session(): Session {
     controllers: new Map(),
     publicContext: new Map(),
     hintHistory: new Map(),
+    dismissed: new Set(),
     seen: new Set(),
     known: new Map(),
     context: [],
@@ -157,6 +164,8 @@ function limited(
   });
 }
 type Hint = {
+  signal?: AbortSignal;
+  manual?: boolean;
   id: string;
   style: HintStyle;
   text: string;
@@ -191,7 +200,13 @@ function prepareHint(
     );
     if (fragment === "prefix")
       record.hintHistory.set(scenario.id, { question: line });
-    if (fragment !== "term") skip = true;
+    if (
+      fragment !== "term" ||
+      (scenario.id === hints.id &&
+        text === line.text &&
+        conversationalFragment(text))
+    )
+      skip = true;
   }
   if (
     expandedAt !== undefined &&
@@ -234,9 +249,10 @@ async function execute(
   inputs: FlowResult[],
   adapter: Adapters,
 ) {
-  const { line, scenario, context, signal, known } = job;
+  const { line, scenario, context, known } = job;
   const hint = step.id === job.hint?.id ? job.hint : undefined;
-  if (hint?.skip) return "";
+  const signal = hint?.signal ?? job.signal;
+  if (hint?.skip || signal.aborted) return "";
   const dictionary = hint?.dictionary ?? job.dictionary;
   const normalized = dictionary.normalize(hint?.text ?? line.text);
   const text =
@@ -254,10 +270,11 @@ async function execute(
     known.set(k, terms);
     // A direct question can come after an earlier card expired or was dismissed.
     const repeat =
-      !!hint &&
-      /(?:как\s+расшифровыва(?:ется|ются)|расшифруй(?:те)?|объясни(?:те)?|что\s+(?:это\s+)?(?:такое|означает|значит|за)|what\s+(?:is|are)|explain|define)(?=[\s?!.,]|$)/iu.test(
-        hint.text,
-      );
+      hint?.manual ||
+      (!!hint &&
+        /(?:как\s+расшифровыва(?:ется|ются)|расшифруй(?:те)?|объясни(?:те)?|что\s+(?:это\s+)?(?:такое|означает|значит|за)|what\s+(?:is|are)|explain|define)(?=[\s?!.,]|$)/iu.test(
+          hint.text,
+        ));
     return dictionary.explain(text, terms, hint?.style === "short", repeat);
   }
   const timeout = step.timeoutMs ?? (step.kind === "llm" ? 30000 : 10000);
@@ -282,9 +299,9 @@ async function execute(
             role: "user",
             content: JSON.stringify({
               context,
-              speaker: line.speaker_name,
-              original: line.text,
-              text,
+              ...(hint?.manual ? {} : { speaker: line.speaker_name }),
+              original: hint?.manual ? hint.text : line.text,
+              text: hint?.manual ? hint.text : text,
             }),
           },
         ],
@@ -310,7 +327,13 @@ async function execute(
         })),
       };
   const request = limited(
-    adapter.request(endpoint(step), body, step.allowExternal === true, timeout),
+    adapter.request(
+      endpoint(step),
+      body,
+      step.allowExternal === true,
+      timeout,
+      step.url === assistantUrl ? signal : undefined,
+    ),
     signal,
     timeout + 500,
   );
@@ -328,6 +351,8 @@ async function execute(
     if (lookup) job.trackHint(question, false);
   }
   const out = formatResponse(raw, isChat).trim();
+  if (hint?.manual && (!out || out === "[SKIP]"))
+    throw Error("Не удалось объяснить термин «" + hint.text + "»");
   if (isChat && out === "[SKIP]") return "";
   return hint?.style === "short"
     ? withoutExample(out.slice(0, 16000))
@@ -366,7 +391,11 @@ async function pipeline(
           text = errorText(e);
         }
       }
-      if (signal.aborted) return null;
+      if (
+        signal.aborted ||
+        (step.id === job.hint?.id && job.hint.signal?.aborted)
+      )
+        return null;
       const result: FlowResult = {
         id: key(),
         kind: "result",
@@ -403,6 +432,50 @@ async function pipeline(
   await Promise.all(scenario.steps.map((s) => visit(s.id)));
 }
 
+// A waiting item can be removed without waiting for a preceding network call.
+// Only independent named lookups share two slots. Graphs stay ordered.
+class Lane {
+  active = 0;
+  waiting = new Set<() => void>();
+  readonly limit: number;
+  constructor(limit: number) {
+    this.limit = limit;
+  }
+  get size() {
+    return this.active + this.waiting.size;
+  }
+  run(signal: AbortSignal, work: () => Promise<void>): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const drop = () => {
+        this.waiting.delete(start);
+        resolve();
+      };
+      const start = () => {
+        signal.removeEventListener("abort", drop);
+        this.waiting.delete(start);
+        if (signal.aborted) {
+          resolve();
+          return;
+        }
+        this.active++;
+        void Promise.resolve()
+          .then(work)
+          .finally(() => {
+            this.active--;
+            this.waiting.values().next().value?.();
+          })
+          .then(resolve, reject);
+      };
+      if (signal.aborted) resolve();
+      else if (this.active < this.limit) start();
+      else {
+        this.waiting.add(start);
+        signal.addEventListener("abort", drop, { once: true });
+      }
+    });
+  }
+}
+
 export function createFlow(adapter: Adapters) {
   const subscribers = new Set<() => void>();
   let config: Config,
@@ -425,10 +498,7 @@ export function createFlow(adapter: Adapters) {
   const live = new Map<number, Session>();
   const replays = new Map<number, Session & { scenarioIds: string[] }>();
   const writes = new Map<number, Promise<void>>();
-  const lanes = new Map<
-    string,
-    { jobs: Set<Promise<void>>; tail: Promise<void> }
-  >();
+  const lanes = new Map<string, Lane>();
   const forgotten = new Set<number>();
   const update = (patch: Partial<State>) => {
     state = { ...state, ...patch };
@@ -473,28 +543,31 @@ export function createFlow(adapter: Adapters) {
   }
   // Controllers are scoped to a meeting and scenario. A provider switch
   // invalidates the entire set without suppressing requests to the new one.
-  const inFlight = new WeakMap<AbortSignal, Set<string>>();
+  const inFlight = new WeakMap<AbortSignal, Map<string, AbortController>>();
+  const cancelByLine = new WeakMap<Line, () => void>();
   function enqueue(job: Job) {
     const named =
       !job.replay && job.hint && !job.hint.local && !job.hint.skip
-        ? lookupTerm(job.hint.text)
+        ? job.hint.manual
+          ? job.hint.text
+          : lookupTerm(job.hint.text)
         : undefined;
-    // One serial lane for ordinary speech, one for direct requests. Keep
-    // multi-step graphs ordered so an HTTP consumer cannot see reordered jobs.
-    const priority = !!named && job.scenario.steps.length === 1;
+    const builtin = job.scenario.id === hints.id && !job.replay;
+    const mode = job.hint?.local
+      ? "local"
+      : job.hint?.manual
+        ? "manual"
+        : named && job.scenario.steps.length === 1
+          ? "term"
+          : "regular";
     const k = JSON.stringify([
       job.line.meeting_id,
       job.scenario.id,
-      // A model request must never block a later instant glossary hit.
-      job.hint?.local === true,
-      priority,
+      mode,
       job.replay,
     ]);
-    const lane = lanes.get(k) ?? {
-      jobs: new Set<Promise<void>>(),
-      tail: Promise.resolve(),
-    };
-    if (lane.jobs.size >= 100) {
+    const lane = lanes.get(k) ?? new Lane(builtin && mode === "term" ? 2 : 1);
+    if (lane.size >= 100) {
       report(
         "Сценарий «" +
           job.scenario.name +
@@ -502,51 +575,120 @@ export function createFlow(adapter: Adapters) {
       );
       return Promise.resolve();
     }
-    const unique =
-      named && job.scenario.id === hints.id ? named.toLowerCase() : undefined;
-    if (unique) {
-      let keys = inFlight.get(job.signal);
-      if (!keys) {
-        keys = new Set<string>();
-        inFlight.set(job.signal, keys);
-      }
-      // Never suppress a copied workflow: it may have downstream consumers.
-      if (keys.has(unique)) return Promise.resolve();
-      keys.add(unique);
+    const keyName = named?.toLowerCase().replace(/ё/g, "е");
+    const parent = job.signal;
+    const record = live.get(job.line.meeting_id);
+    const unique = builtin ? keyName : undefined;
+    const child = named && job.hint ? new AbortController() : undefined;
+    if (unique && child) {
+      if (!job.hint?.manual && record?.dismissed.has(unique))
+        return Promise.resolve();
+      const keys = inFlight.get(parent) ?? new Map<string, AbortController>();
+      const active = keys.get(unique);
+      if (active && !job.hint?.manual) return Promise.resolve();
+      active?.abort();
+      inFlight.set(parent, keys);
+      keys.set(unique, child);
     }
     const clearQueued = () => {
       const line = job.queuedHint;
-      if (line && state.pendingHints.includes(line)) trackHint(line, false);
+      if (line) {
+        cancelByLine.delete(line);
+        if (state.pendingHints.includes(line)) trackHint(line, false);
+      }
     };
-    if (named && job.hint) {
-      job.queuedHint = { ...job.line, text: job.hint.text };
-      job.signal.addEventListener("abort", clearQueued, { once: true });
+    if (named && job.hint && child) {
+      const signal = AbortSignal.any([parent, child.signal]);
+      // In custom graphs only this hint and its dependants are cancelled.
+      job.hint.signal = signal;
+      if (job.scenario.steps.length === 1) job.signal = signal;
+      job.queuedHint = { ...job.line, text: job.hint.text, label: named };
+      cancelByLine.set(job.queuedHint, () => {
+        if (builtin && keyName) record?.dismissed.add(keyName);
+        child.abort();
+      });
+      signal.addEventListener("abort", clearQueued, { once: true });
       trackHint(job.queuedHint, true);
     }
     update({ busy: state.busy + 1 });
-    const task = lane.tail
-      .then(async () => {
-        // A line received during a switch is already transcribed. Hold
-        // only its assistant task until the backend confirms the new route.
+    lanes.set(k, lane);
+    return lane
+      .run(job.signal, async () => {
+        if (job.signal.aborted) return;
         if (job.assistantReady) await job.assistantReady;
+        // Don't spend live inference time on a backlog of incidental speech.
+        // A direct question, a named request or an archive job never expires.
+        if (
+          builtin &&
+          mode === "regular" &&
+          !/[?]|(?:что такое|как расшифр|объясни|расшифруй)/iu.test(
+            job.line.text,
+          ) &&
+          (record?.context[record.context.length - 1]?.start_ms ?? 0) -
+            job.line.end_ms >
+            12000
+        )
+          return;
         if (!job.signal.aborted) await pipeline(job, adapter, store);
       })
       .catch(report)
       .finally(() => {
-        if (unique) inFlight.get(job.signal)?.delete(unique);
-        // Cancellation or a failed switch can prevent execute() entirely.
-        if (job.queuedHint) {
-          job.signal.removeEventListener("abort", clearQueued);
-          clearQueued();
-        }
-        lane.jobs.delete(task);
-        if (!lane.jobs.size) lanes.delete(k);
+        if (unique && inFlight.get(parent)?.get(unique) === child)
+          inFlight.get(parent)?.delete(unique);
+        job.hint?.signal?.removeEventListener("abort", clearQueued);
+        clearQueued();
+        if (!lane.size && lanes.get(k) === lane) lanes.delete(k);
         update({ busy: state.busy - 1 });
       });
-    lane.jobs.add(task);
-    lane.tail = task;
-    lanes.set(k, lane);
-    return task;
+  }
+  function cancelLookup(line: Line) {
+    cancelByLine.get(line)?.();
+  }
+  async function searchTerm(line: Line, selection: string) {
+    const term = selection.trim();
+    if (
+      !term ||
+      term.length > 120 ||
+      !line.text.includes(term) ||
+      !Number.isSafeInteger(line.meeting_id) ||
+      line.meeting_id <= 0 ||
+      forgotten.has(line.meeting_id)
+    )
+      return;
+    const record = live.get(line.meeting_id) ?? session();
+    live.set(line.meeting_id, record);
+    const terms = dictionary.forHint(term);
+    const local = terms.lookup(term).hasDefinition;
+    const step = assistantStep(state.hintStyle);
+    step.prompt =
+      "Пользователь выделил конкретный термин. Объясни только его по-русски. Начни с названия, затем короткое определение. Раскрой сокращение, если оно есть. Если смысл неоднозначен, кратко укажи варианты. " +
+      (state.hintStyle === "short"
+        ? "Без примеров."
+        : "Дай один простой пример.");
+    const controller =
+      record.controllers.get(hints.id) ?? new AbortController();
+    record.controllers.set(hints.id, controller);
+    await enqueue({
+      line,
+      scenario: local ? hints : { ...hints, steps: [step] },
+      hint: {
+        id: step.id,
+        manual: true,
+        text: term,
+        style: state.hintStyle,
+        dictionary: terms,
+        local,
+        skip: false,
+      },
+      dictionary,
+      context: "",
+      replay: false,
+      known: record.known,
+      runId: key(),
+      signal: controller.signal,
+      trackHint,
+      assistantReady: local ? undefined : record.switching,
+    });
   }
   function dispatch(
     record: Session,
@@ -859,6 +1001,8 @@ export function createFlow(adapter: Adapters) {
         .filter((id) => !ids.includes(id))
         .forEach((id) => stopScenario(id));
     },
+    searchTerm,
+    cancelLookup,
     suggestRecent,
     switchAssistant,
     setHintStyle: (hintStyle: HintStyle) => {
