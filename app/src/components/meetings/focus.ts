@@ -43,10 +43,10 @@ export function selectCards(
   const ids = new Set(pinned.map((p) => p.id));
   const fresh: FlowResult[] = [];
   let next: number | null = null;
-  // Results are appended in completion order. Dismissal consumes a slot so
-  // a third older hint never reappears when clearing the latest one.
-  let slots = 2;
-  for (let i = results.length - 1; i >= 0 && slots > 0; i--) {
+  // Keep dictionary siblings in source order. For equal timestamps the
+  // most recently delivered result goes first.
+  const live: FlowResult[] = [];
+  for (let i = results.length - 1; i >= 0; i--) {
     const r = results[i];
     if (
       r.meetingId !== meetingId ||
@@ -56,16 +56,14 @@ export function selectCards(
       !r.text.trim()
     )
       continue;
-    const expires = r.at + lifetime;
-    if (expires <= now) continue;
+    if (r.at + lifetime > now) live.push(r);
+  }
+  for (const r of live.sort((a, b) => b.at - a.at)) {
     for (const card of splitHint(r)) {
-      if (ids.has(card.id)) continue;
-      slots--;
-      if (!state.hidden.has(card.id)) {
-        fresh.push(card);
-        next = Math.min(next ?? expires, expires);
-      }
-      if (!slots) break;
+      if (ids.has(card.id) || state.hidden.has(card.id)) continue;
+      ids.add(card.id);
+      fresh.push(card);
+      next = r.at + lifetime;
     }
   }
   return { pinned, fresh, next };

@@ -836,6 +836,7 @@ pub fn run(cli_args: CliArgs) {
             flow::flow_request,
             flow::flow_cancel_request,
             detector::detect_terms,
+            provider::project::example_project,
             flow::flow_read,
             flow::flow_append,
             flow::flow_folder,

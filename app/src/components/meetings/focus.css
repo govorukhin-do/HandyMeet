@@ -294,10 +294,18 @@
 .hm-focus .hm-lookup-chip button:hover {
   background: var(--color-line-strong);
 }
-.hm-focus .hm-search-selection {
+.hm-focus-turn {
+  cursor: text;
+}
+.hm-selected-actions {
+  display: flex;
+  gap: 5px;
   position: fixed;
   transform: translateX(-50%);
   z-index: 5;
+}
+.hm-focus .hm-search-selection,
+.hm-focus .hm-find-example {
   color: var(--color-background);
   background: var(--color-text);
   border: 1px solid var(--color-line);
@@ -310,6 +318,7 @@
   box-shadow: 0 2px 12px rgb(0 0 0 / 0.16);
   user-select: none;
 }
+.hm-focus .hm-find-example:hover:enabled,
 .hm-focus .hm-search-selection:hover:enabled {
   background: var(--color-logo-primary);
   color: var(--light-color-logo-stroke);
@@ -540,4 +549,37 @@
   .hm-focus-open:active {
     scale: 1;
   }
+}
+
+.hm-turn-detail > div > .hm-find-example {
+  margin: 0 16px 12px;
+}
+.hm-focus-fresh .hm-focus-card {
+  flex-shrink: 0;
+}
+.hm-focus-fresh .hm-example-result {
+  min-height: 48px;
+}
+.hm-focus .hm-example-fold {
+  flex: 1;
+  min-width: 0;
+  gap: 4px;
+  text-align: start;
+}
+.hm-example-fold svg {
+  flex: none;
+}
+.hm-example-fold[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.hm-example-result .hm-focus-body {
+  max-height: 32dvh;
+}
+.hm-focus .hm-example-cancel,
+.hm-focus .hm-example-retry {
+  font-size: 14px;
+  padding-inline: 8px;
+}
+.hm-focus .hm-find-example:disabled {
+  opacity: 0.75;
 }

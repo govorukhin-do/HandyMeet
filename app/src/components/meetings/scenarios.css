@@ -107,45 +107,62 @@
   line-height: 1.5;
 }
 .hm-examples {
-  min-width: 0;
-}
-.hm-examples summary {
-  cursor: pointer;
-  padding: 18px 20px;
-  font-size: 1.0625rem;
-}
-.hm-example-options {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-  padding: 0 16px 8px;
+  gap: 10px;
+  padding: 14px;
+}
+.hm-example-heading,
+.hm-example-folder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.hm-example-toggle {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.hm-example-toggle button {
+  min-height: 44px;
+  color: var(--color-ink-2);
+}
+.hm-example-toggle button[aria-pressed="true"] {
+  color: var(--color-text);
+  background: var(--color-background);
+}
+.hm-examples p,
+.hm-example-heading span,
+.hm-example-folder {
   font-weight: 400;
-}
-.hm-example-options p,
-.hm-example-options label {
   font-size: 0.9rem;
+  color: var(--color-ink-2);
 }
-.hm-example-options textarea {
-  resize: vertical;
+.hm-example-folder > div {
+  min-width: 0;
+  flex: 1;
 }
-.hm-example-options select {
-  max-width: 100%;
+.hm-example-folder strong {
+  display: block;
+  color: var(--color-text);
+  white-space: nowrap;
+  overflow: hidden;
   text-overflow: ellipsis;
 }
-.hm-example-reset {
-  justify-self: start;
-  min-height: 40px;
-  color: var(--color-ink-2);
-  font-size: 0.9rem;
+.hm-example-folder button {
+  min-height: 44px;
 }
-.hm-example-reset:enabled:hover {
+.hm-example-folder button:enabled:hover {
   text-decoration: underline;
 }
 @media (hover: hover) {
   .hm-scenario-row:hover,
   .hm-scenario-heading button:hover,
   .hm-scenario-new:hover,
-  .hm-examples:not([open]):hover {
+  .hm-example-toggle button:enabled:not([aria-pressed="true"]):hover {
     background-color: color-mix(
       in srgb,
       var(--color-logo-primary) 14%,

@@ -708,7 +708,7 @@ test("migrate original presets once, keeping the custom dictionary, active selec
   );
   assert.ok(snapshot.scenarios.some((s) => s.steps[0].prompt === "По-своему"));
   assert.ok(snapshot.scenarios.some((s) => s.name === "Свои договорённости"));
-  upgraded.setExampleOptions("Пример");
+  upgraded.markKnown("Пример");
   assert.deepEqual(
     createFlow(deps).getSnapshot().scenarios,
     snapshot.scenarios,
@@ -832,7 +832,7 @@ test("После обновления Подсказки слышат микро
       .getSnapshot()
       .results.some((r) => r.text.startsWith("Event Sourcing")),
   );
-  restored.setExampleOptions("Склад");
+  restored.markKnown("Склад");
   assert.equal("hintSource" in JSON.parse(deps.load()), false);
 });
 

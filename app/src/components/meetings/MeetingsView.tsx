@@ -44,12 +44,14 @@ import { Button } from "../ui/Button";
 import { flow, useFlows, isHintScenario } from "../../flows";
 import { needsExternal } from "./editor";
 import { useQuickStart } from "./useQuickStart";
+import { useGrowOverlay } from "./useGrowOverlay";
 import { useOverlaySetting } from "./HintOverlay";
 import { ModePicker } from "./ModePicker";
 import { AssistantSelector } from "./AssistantSelector";
 import { defaultMode, refineKey, rememberMode } from "../../flows/recognition";
 import { NotesView } from "./NotesView";
 import "./meeting.css";
+import { useExplanations } from "./useExplanations";
 import { FocusView, PinHint } from "./FocusView";
 import { emptyCards, updateCards, splitHint } from "./focus";
 
@@ -200,10 +202,12 @@ export function MeetingsView({
   const processing = active?.status === "processing";
   const [cards, setCards] = useState(emptyCards);
   const liveFocus = live ? session.id : null;
+  const explain = useExplanations(liveFocus ?? 0);
   const hintMode = scenarios.some(
     (s) => activeIds.includes(s.id) && isHintScenario(s),
   );
   const focusMeeting = history ? null : liveFocus;
+  useGrowOverlay(compact && !quick && meetingPage && focusMeeting !== null);
   useLayoutEffect(() => {
     setStatus(!live ? "idle" : controls.paused ? "paused" : "recording");
   }, [live, controls.paused, setStatus]);
@@ -754,6 +758,7 @@ export function MeetingsView({
   if (compact && active && focusMeeting !== null) {
     return (
       <FocusView
+        explain={explain}
         mode={hintMode ? "hints" : activeIds.length ? "scenario" : "transcript"}
         meeting={active}
         results={results}

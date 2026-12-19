@@ -176,13 +176,24 @@ pub async fn flow_request(
     if url=="http://127.0.0.1:12468/handymeet/assistant" {
         let id=body["meetingId"].as_i64().ok_or("Не указана встреча")?;
         use tauri::Emitter;
+        let preview_window=window.clone();
         let preview = request_id.clone().map(|key| {
             std::sync::Arc::new(move |text: String| {
                 let event = serde_json::json!({"requestId": key, "text": text});
-                let _ = window.emit_to(tauri::EventTarget::webview_window(window.label()), "hint-preview", event);
+                let _ = preview_window.emit_to(tauri::EventTarget::webview_window(preview_window.label()), "hint-preview", event);
             }) as crate::provider::Preview
         });
-        let request = crate::provider::route_with_preview(id, body, timeout_ms, preview);
+        let mut body=body;
+        let example=crate::provider::project::take_marker(&mut body);
+        let request = async {
+            if example {
+                if window.label()!="meeting_panel"{return Err("Откройте окно встречи".to_string())}
+                use tauri::Manager;
+                crate::provider::project::run(window.app_handle().clone(),id,body,timeout_ms).await
+            } else {
+                crate::provider::route_with_preview(id, body, timeout_ms, preview).await
+            }
+        };
         return match request_id {
             Some(key) => run_lookup(key, request).await,
             None => request.await,

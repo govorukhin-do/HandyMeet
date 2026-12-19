@@ -56,6 +56,8 @@ const state = (globalThis.sim = {
       const sim=globalThis.sim;
       const t=k=>k;
       export const useTranslation=()=>({t,i18n:{language:'ru'}});
+      export class PhysicalSize {constructor(width,height){Object.assign(this,{width,height})}}
+      export const currentMonitor=async()=>null;
       export class LogicalSize {constructor(width,height){Object.assign(this,{width,height})}}
       export class PhysicalPosition {constructor(x,y){Object.assign(this,{x,y})}}
       sim.size=new LogicalSize(470,624);
@@ -88,6 +90,7 @@ const state = (globalThis.sim = {
       };
       export const events={meetingUtteranceEvent:{listen:async h=>{sim.listeners.add(h);return ()=>sim.listeners.delete(h)}},meetingStateEvent:{listen:async cb=>{sim.stateEvent=cb;return ()=>{}}}};
       export async function invoke(method,args){
+        if(method==='example_project')return null;
         if(method==='meeting_get_summary_focus')return sim.summaryFocus??'Сроки поставки';
         if(method==='meeting_set_summary_focus'){sim.summaryFocus=args.focus;return;}
         if(method==='meeting_get_shortcuts')return false;
@@ -310,7 +313,7 @@ const state = (globalThis.sim = {
   await click("[data-configure=terms]");
   assert.match(
     document.querySelector(".hm-editor").textContent,
-    /Примеры по запросу/,
+    /Без проекта.*Из проекта/,
   );
   await click(".hm-scenario-heading button");
   assert.equal(
@@ -821,6 +824,24 @@ const state = (globalThis.sim = {
   await click(".hm-turn-detail header button");
   assert.ok(!document.querySelector(".hm-turn-detail[open]"));
   assert.equal(document.querySelectorAll(".hm-focus-turn").length, 10);
+  await turn(() => {
+    const range = document.createRange();
+    find('.hm-turn-preview [data-line-id="17"]').dispatchEvent(
+      new window.MouseEvent("pointerdown", { bubbles: true }),
+    );
+    range.setStart(find('.hm-turn-preview [data-line-id="17"]').firstChild, 8);
+    range.setEnd(find('.hm-turn-preview [data-line-id="19"]').firstChild, 4);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new window.Event("selectionchange"));
+  });
+  assert.equal(document.querySelector(".hm-selected-actions"), null);
+  await turn(() => document.dispatchEvent(new window.Event("pointerup")));
+  assert.equal(find(".hm-find-example").textContent, "Найти пример");
+  assert.equal(document.querySelector(".hm-search-selection"), null);
+  assert.ok(find(".hm-selected-actions").style.left);
+  await turn(() => window.getSelection().removeAllRanges());
   const pointer = (type, y) =>
     separator().dispatchEvent(
       new window.MouseEvent(type, { clientY: y, bubbles: true }),
@@ -853,11 +874,29 @@ const state = (globalThis.sim = {
   await click(".hm-jump-latest");
   assert.equal(feed.scrollTop, 460);
   assert.ok(!document.querySelector(".hm-jump-latest"));
-  assert.equal(document.querySelectorAll(".hm-focus-fresh article").length, 2);
+  const count = document.querySelectorAll(".hm-focus-fresh article").length;
+  const checkCards = () => {
+    assert.equal(
+      window.getComputedStyle(find(".hm-focus-fresh")).overflowY,
+      "auto",
+    );
+    assert.equal(
+      window.getComputedStyle(find(".hm-focus-fresh article")).flexShrink,
+      "0",
+    );
+  };
+  checkCards();
+  await resize(440);
+  checkCards();
+  await resize(originalHeight);
+  assert.ok(count > 2, "Видна вся последняя минута");
   assert.match(find(".hm-focus-fresh").textContent, /MVP.*Backlog/s);
   assert.match(find(".hm-focus-pinned").textContent, /Webhook/);
   await turn(() => find(".hm-focus-fresh .hm-focus-dismiss").click());
-  assert.equal(document.querySelectorAll(".hm-focus-fresh article").length, 1);
+  assert.equal(
+    document.querySelectorAll(".hm-focus-fresh article").length,
+    count - 1,
+  );
   assert.match(find(".hm-focus-fresh").textContent, /Backlog/);
   await closeFocus();
   await reopen();
@@ -1061,31 +1100,82 @@ const state = (globalThis.sim = {
   if (!process.env.HANDYMEET_TEST_COPY) {
     state.hold = true;
     const before = state.requests.length;
+    const nativeTimeout = window.setTimeout;
+    const slowUpdates = [];
+    window.setTimeout = function (fn, ms, ...args) {
+      if (ms === 15000) slowUpdates.push(fn);
+      return nativeTimeout.call(window, fn, ms, ...args);
+    };
     await click(".hm-focus-fresh .hm-more");
-    const more = ".hm-focus-pinned .hm-more";
     assert.equal(state.requests.length, before + 1);
     assert.match(JSON.stringify(state.requests.at(-1)), /текущие вопросы/i);
-    assert.match(find(more).textContent, /Отменить/);
+    assert.equal(find(".hm-example-cancel").textContent, "Отменить");
     assert.ok(!document.querySelector(".hm-more-progress"));
-    await wait(320);
+    await wait(325);
     assert.ok(find(".hm-more-progress"));
-    await click(more);
-    assert.equal(state.waiting.length, 0);
-    await click(more);
+    await turn(() => {
+      const range = document.createRange();
+      range.setStart(
+        find('.hm-turn-preview [data-line-id="17"]').firstChild,
+        8,
+      );
+      range.setEnd(find('.hm-turn-preview [data-line-id="19"]').firstChild, 4);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new window.Event("selectionchange"));
+    });
+    await click(".hm-find-example");
+    assert.equal(state.waiting.length, 2);
+    const sent = JSON.stringify(state.requests.at(-1));
+    assert.match(sent, /сорсинг.*дейли.*эй пи/s);
+    assert.doesNotMatch(sent, /ивент|пи ай|Олег|ретеншн|текущие вопросы/);
+    window.setTimeout = nativeTimeout;
+    assert.equal(document.querySelectorAll(".hm-example-result").length, 2);
+    await closeFocus();
+    await reopen();
+    assert.equal(
+      document.querySelectorAll(".hm-example-result").length,
+      2,
+      "Requests must survive returning to the meeting panel",
+    );
+    await turn(() => slowUpdates.forEach((run) => run()));
+    for (const item of document.querySelectorAll(".hm-example-result")) {
+      assert.match(item.textContent, /Всё ещё ищу/);
+      assert.ok(item.querySelector(".hm-example-cancel"));
+    }
+    await click(".hm-example-cancel");
+    assert.equal(state.waiting.length, 1);
     await turn(() => state.fail(Error("Нет ответа")));
-    assert.match(find(more).textContent, /Повторить/);
-    await click(more);
+    assert.match(find(".hm-example-result").textContent, /Нет ответа/);
+    await click(".hm-example-retry");
     state.answer = "Пример по запросу";
     await turn(() => state.reply());
-    assert.match(find(".hm-focus-pinned").textContent, /Пример по запросу/);
-    assert.ok(find(".hm-more-progress"));
-    await wait(325);
-    assert.ok(!document.querySelector(".hm-more-progress"));
-    await click(more);
+    assert.match(find(".hm-example-result").textContent, /Пример по запросу/);
+    await click(".hm-example-fold");
     assert.doesNotMatch(
-      find(".hm-focus-pinned").textContent,
+      find(".hm-example-result").textContent,
       /Пример по запросу/,
     );
+    await click(".hm-example-fold");
+    assert.match(find(".hm-example-result").textContent, /Пример по запросу/);
+    await click(".hm-example-dismiss");
+    assert.equal(document.querySelector(".hm-example-result"), null);
+    state.hold = false;
+    await selectWord(find('.hm-turn-preview [data-line-id="21"]'), "ущие воп");
+    await click(".hm-find-example");
+    assert.match(JSON.stringify(state.requests.at(-1)), /текущие вопросы/i);
+    assert.doesNotMatch(
+      JSON.stringify(state.requests.at(-1)),
+      /следующий созвон/,
+    );
+    await click(".hm-example-dismiss");
+    await click('.hm-turn-preview [data-line-id="17"]');
+    assert.ok(find(".hm-turn-detail[open]"));
+    await click(".hm-turn-detail .hm-find-example");
+    assert.match(JSON.stringify(state.requests.at(-1)), /ивент сорсинг/);
+    assert.equal(document.querySelector(".hm-turn-detail"), null);
+    await click(".hm-example-dismiss");
     assert.equal(state.ends, 0);
     state.hold = false;
   }

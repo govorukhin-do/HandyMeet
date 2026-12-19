@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { selectedTerm } from "./termSelection.ts";
+import { selectedTerm, selectedPassage } from "./termSelection.ts";
 
 test("expand partial selections at their original positions", () => {
   for (const [term, part] of [
@@ -29,4 +29,16 @@ test("ignore surrounding punctuation, whitespace and empty ranges", () => {
   assert.equal(selectedTerm(text, 6, 6), "");
   assert.equal(selectedTerm("Что такое C++?", 10, 14), "C++");
   assert.equal(selectedTerm("Про A/B и C#", 4, 7), "A/B");
+});
+
+test("несколько реплик дают только выбранные слова и сохраняют вопрос", () => {
+  assert.equal(
+    selectedPassage([
+      { text: "До начала", start: 4, end: 9 },
+      { text: "Как это работает?", start: 0, end: 17 },
+      { text: "Пример из проекта", start: 0, end: 4 },
+    ]),
+    "начала\nКак это работает?\nПример",
+  );
+  assert.equal(selectedPassage([{ text: "Привет", start: 6, end: 6 }]), "");
 });

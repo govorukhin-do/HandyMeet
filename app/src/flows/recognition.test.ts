@@ -27,6 +27,7 @@ function fixture(
 ) {
   const requests: Record<string, unknown>[] = [];
   const answers: ((content: string) => void)[] = [];
+  const calls: { timeout: number; signal?: AbortSignal }[] = [];
   const saved: Record<string, unknown>[] = [];
   const flow = createFlow({
     mode: () => mode,
@@ -37,15 +38,16 @@ function fixture(
     append: async (_, entry) => {
       saved.push(entry);
     },
-    request: async (_, body) => {
+    request: async (_, body, _allowed, timeout, signal) => {
       requests.push(body);
+      calls.push({ timeout, signal });
       const text = hold
         ? await new Promise<string>((ok) => answers.push(ok))
         : "Ответ";
       return JSON.stringify({ choices: [{ message: { content: text } }] });
     },
   });
-  return { flow, requests, answers, saved };
+  return { flow, requests, answers, saved, calls };
 }
 test("старые настройки и недоступный провайдер не включают облако помимо выбора", () => {
   assert.equal(modeFromStorage(null), "hybrid");
@@ -99,6 +101,7 @@ test("DevOps в словаре не мешает искать Kafka и Saga. К�
     /Закрытая информация|Тестовый участник/,
   );
   assert.equal(requests[0].handyHint, true);
+  assert.ok(requests.every((r) => !("handyExample" in r)));
   flow.cancelLookup(pending[0]);
   answers[0]("Лишнее");
   answers[1]("Saga — пример");
@@ -352,6 +355,7 @@ test("проектный обработчик получает только вы
   assert.equal(requests[0].original, "SOLID");
   assert.equal(requests[0].context, "Каталог книг");
   assert.equal(requests[0].trigger, "term_example");
+  assert.ok(requests.every((r) => !("handyExample" in r)));
   assert.equal(
     requests[1].text,
     JSON.stringify({ choices: [{ message: { content: "Ответ" } }] }),
@@ -418,27 +422,200 @@ test("для примера действуют отмена, смена режи
     await checked;
   }
 });
-test("миграция убирает автоматические примеры, сохраняет настройки проекта и знакомые слова", () => {
+test("встроенный пример помечен во всех режимах, автоответы и поиск без метки", async () => {
+  for (const mode of ["hybrid", "cloud", "local"] as const) {
+    const { flow, requests } = fixture(mode, async () => []);
+    await flow.receive(row(1, "SOLID"));
+    await flow.searchTerm(row(2, "Kafka"), "Kafka");
+    assert.ok(requests.length);
+    assert.ok(requests.every((r) => !("handyExample" in r)));
+    await flow.explainMore(
+      flow.getSnapshot().results[0],
+      "SOLID",
+      new AbortController().signal,
+    );
+    assert.equal(requests[requests.length - 1].handyHint, true);
+    assert.equal(requests[requests.length - 1].handyExample, true);
+  }
+});
+test("миграция убирает автоматические примеры, старую привязку проекта и сохраняет знакомые слова", async () => {
   let storage = "";
+  const requests: Record<string, unknown>[] = [];
   const init = () =>
     createFlow({
       load: () => storage,
       save: (s) => {
         storage = s;
       },
-      request: async () => "",
+      mode: () => "hybrid",
+      detect: async () => [],
+      request: async (_, body) => {
+        requests.push(body);
+        return JSON.stringify({ choices: [{ message: { content: "Ответ" } }] });
+      },
       append: async () => {},
       read: async () => "",
     });
   const f = init();
-  f.setExampleOptions("Проект");
+  f.save({
+    id: "mine",
+    name: "Свой",
+    source: "both",
+    steps: [
+      {
+        id: "a",
+        name: "Шаг",
+        kind: "webhook",
+        url: "http://localhost:8001",
+        dependsOn: [],
+      },
+    ],
+  });
+  f.setExampleOptions("Проект", "mine");
   f.markKnown("Kafka");
-  storage = JSON.stringify({ ...JSON.parse(storage), hintStyle: "example" });
+  assert.doesNotMatch(storage, /exampleContext|exampleScenarioId|Проект/);
+  storage = JSON.stringify({
+    ...JSON.parse(storage),
+    hintStyle: "example",
+    exampleContext: "Старый проект",
+    exampleScenarioId: "mine",
+  });
   const v = init();
-  assert.equal(v.getSnapshot().exampleContext, "Проект");
+  assert.equal(v.getSnapshot().exampleContext, "");
+  assert.equal(v.getSnapshot().exampleScenarioId, "");
+  assert.doesNotMatch(
+    storage,
+    /exampleContext|exampleScenarioId|Старый проект/,
+  );
+  await v.receive(row(1, "SOLID"));
+  await v.explainMore(
+    v.getSnapshot().results[0],
+    "SOLID",
+    new AbortController().signal,
+  );
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].handyExample, true);
+  assert.doesNotMatch(JSON.stringify(requests), /Старый проект|mine|localhost/);
   assert.equal(v.getSnapshot().hintStyle, "short");
   assert.deepEqual(v.getSnapshot().familiar, ["kafka"]);
   assert.throws(() => v.setExampleOptions("a".repeat(1501)));
   v.setExampleOptions("");
   assert.equal(init().getSnapshot().exampleContext, "");
+});
+
+test("после 15 секунд пример продолжается и приходит ответ, зависший запрос ограничен только техническим таймаутом", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { flow, calls, answers } = fixture("local", async () => [], true);
+  await flow.receive(row(1, "SOLID"));
+  const card = flow.getSnapshot().results[0];
+  const answer = flow.explainMore(card, "SOLID", new AbortController().signal);
+  await Promise.resolve();
+  assert.equal(calls.length, 1);
+  t.mock.timers.tick(16000);
+  assert.equal(calls[0].signal?.aborted, false);
+  assert.equal(calls[0].timeout, 120000);
+  answers[0]("Подробный пример");
+  assert.equal(await answer, "Подробный пример");
+  const slow = flow.explainMore(card, "SOLID", new AbortController().signal);
+  await Promise.resolve();
+  t.mock.timers.tick(121000);
+  assert.equal(calls[1].signal?.aborted, true);
+  const detail = await slow;
+  assert.match(detail, /^Пример из словаря[\s\S]*СБП/);
+  assert.doesNotMatch(detail, /Пять принципов/);
+  answers[1]("Опоздал");
+  await Promise.resolve();
+  assert.equal(flow.getSnapshot().results.length, 1);
+  assert.equal(await slow, detail);
+});
+test("таймаут Rust даёт словарный пример либо предлагает повтор, другие ошибки видны", async () => {
+  let error = "Помощник не успел подготовить пример. Повторите запрос.";
+  const flow = createFlow({
+    mode: () => "hybrid",
+    detect: async () => [],
+    request: async () => {
+      throw Error(error);
+    },
+    append: async () => {},
+    read: async () => "",
+    load: () => "",
+    save: () => {},
+  });
+  await flow.receive(row(1, "SOLID"));
+  const example = (term: string) =>
+    flow.explainMore(
+      flow.getSnapshot().results[0],
+      term,
+      new AbortController().signal,
+    );
+  assert.match(await example("SOLID"), /Пример из словаря/);
+  await assert.rejects(example("Неизвестный термин"), /Повторите запрос/);
+  error = "Нет доступа к проекту";
+  await assert.rejects(example("SOLID"), /Нет доступа к проекту/);
+});
+
+test("пример ситуации получает только выделенные фразы, не блокирует подсказки и ждёт дольше 15 секунд", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { flow, requests, answers, saved, calls } = fixture(
+    "local",
+    async () => [],
+    true,
+  );
+  flow.setExampleOptions("Лишние сведения");
+  await flow.receive(row(1, "Первая секретная фраза"));
+  const selection = "Курьер приехал после закрытия.\nКак нам поступить?";
+  const before = saved.length;
+  const answer = flow.exampleForText(
+    88,
+    selection,
+    new AbortController().signal,
+  );
+  await Promise.resolve();
+  assert.equal(requests.length, 1);
+  const request = requests[0];
+  assert.equal(request.handyExample, true);
+  assert.equal(request.handySituation, true);
+  assert.equal(request.handyHint, true);
+  const messages = request.messages as { content: string }[];
+  assert.deepEqual(JSON.parse(messages[1].content), { text: selection });
+  assert.doesNotMatch(
+    JSON.stringify(request),
+    /секретная|Лишние сведения|Тестовый участник/,
+  );
+  t.mock.timers.tick(16000);
+  assert.equal(calls[0].signal?.aborted, false);
+  assert.equal(saved.length, before);
+  await flow.receive(row(2, "SOLID"));
+  assert.match(flow.getSnapshot().results[0].text, /SOLID/);
+  const now = saved.length;
+  answers[0]("Пример доставки");
+  assert.equal(await answer, "Пример доставки");
+  assert.equal(saved.length, now);
+  assert.equal(flow.getSnapshot().results.length, 1);
+});
+test("для ситуации действуют ограничения, отмена и остановка, без подмены словарём", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { flow, calls } = fixture("hybrid", async () => [], true);
+  const controller = new AbortController();
+  const send = (text: string) =>
+    flow.exampleForText(88, text, controller.signal);
+  await assert.rejects(send("   "));
+  await assert.rejects(send("я".repeat(4001)));
+  assert.equal(calls.length, 0);
+  const abort = assert.rejects(send("я".repeat(4000)), /отмен/i);
+  await Promise.resolve();
+  controller.abort();
+  await abort;
+  assert.equal(calls[0].signal?.aborted, true);
+  const run = () =>
+    flow.exampleForText(88, "SOLID", new AbortController().signal);
+  const timeout = assert.rejects(run(), /Повторите/);
+  await Promise.resolve();
+  t.mock.timers.tick(121000);
+  await timeout;
+  const stop = assert.rejects(run(), /отмен/i);
+  await Promise.resolve();
+  flow.finishMeeting(88);
+  await stop;
+  await assert.rejects(run());
 });

@@ -1,10 +1,13 @@
 import {
   useEffect,
+  useCallback,
   forwardRef,
   useState,
   useRef,
   useImperativeHandle,
 } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { usePending } from "../../flows/usePending";
 import { StepMap } from "./StepMap";
 import { SummaryFocus } from "./SummaryFocus";
 import { appendBranch, type BranchAction } from "./editor";
@@ -80,6 +83,124 @@ function ScenarioRow({
   );
 }
 
+type ProjectFolder = {
+  path: string;
+  enabled: boolean;
+  rules: boolean;
+  skills: number;
+};
+type ProjectAction = "get" | "choose" | "enable" | "disable" | "clear";
+
+function ExampleProject({ ru }: { ru: boolean }) {
+  const [folder, setFolder] = useState<ProjectFolder | null>();
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+  const pending = usePending(busy);
+  const seq = useRef(0);
+  const request = useCallback(async (action: ProjectAction) => {
+    const id = ++seq.current;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await invoke<ProjectFolder | null>("example_project", {
+        action,
+      });
+      if (id === seq.current) setFolder(result);
+    } catch (e) {
+      if (id === seq.current) setError(String(e));
+    } finally {
+      if (id === seq.current) setBusy(false);
+    }
+  }, []);
+  useEffect(() => {
+    void request("get");
+    return () => {
+      seq.current++;
+    };
+  }, [request]);
+  const enabled = folder?.enabled ?? false;
+  const name = folder?.path.split(/[\\/]/).filter(Boolean).pop();
+  return (
+    <section className="hm-examples" aria-busy={busy}>
+      <div className="hm-example-heading">
+        <h3>{ru ? "Примеры" : "Examples"}</h3>
+        {pending && <span role="status">{ru ? "Загрузка…" : "Loading…"}</span>}
+      </div>
+      <div
+        className="hm-example-toggle"
+        role="group"
+        aria-label={ru ? "Примеры" : "Examples"}
+      >
+        <button
+          type="button"
+          disabled={busy}
+          aria-pressed={folder !== undefined && !enabled}
+          onClick={() => {
+            if (enabled || folder === undefined) void request("disable");
+          }}
+        >
+          {ru ? "Без проекта" : "General"}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          aria-pressed={enabled}
+          onClick={() => {
+            if (!enabled) void request(folder ? "enable" : "choose");
+          }}
+        >
+          {ru ? "Из проекта" : "From project"}
+        </button>
+      </div>
+      <p>
+        {ru
+          ? "Правила и навыки для примера получит Codex или локальная модель Qwen / Gemma."
+          : "Project examples use rules and skills in Codex or a local model (Qwen / Gemma)."}
+      </p>
+      {(folder || (folder === undefined && error)) && (
+        <div className="hm-example-folder">
+          {folder && (
+            <div>
+              <strong title={folder.path}>{name || folder.path}</strong>
+              {enabled && (
+                <small>
+                  {folder.rules
+                    ? ru
+                      ? "Правила есть"
+                      : "Rules found"
+                    : ru
+                      ? "Нет правил"
+                      : "No rules"}{" "}
+                  · {ru ? "Навыков" : "Skills"} {folder.skills}
+                </small>
+              )}
+            </div>
+          )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void request("choose")}
+          >
+            {ru ? "Сменить" : "Change"}
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void request("clear")}
+          >
+            {ru ? "Отвязать" : "Unlink"}
+          </button>
+        </div>
+      )}
+      {error && (
+        <div role="alert" className="hm-error">
+          {error}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export type ScenarioEditorHandle = { open: (id?: string) => boolean };
 type EditorProps = { openHistory?: () => void; openMeeting?: () => void };
 export const ScenarioEditor = forwardRef<ScenarioEditorHandle, EditorProps>(
@@ -106,15 +227,7 @@ export const ScenarioEditor = forwardRef<ScenarioEditorHandle, EditorProps>(
     }, [opened, editingStep]);
     const { t, i18n } = useTranslation(undefined, { keyPrefix: "meet" });
     const ru = i18n.language.startsWith("ru");
-    const {
-      scenarios,
-      activeIds,
-      dictionary,
-      exampleContext = "",
-      exampleScenarioId = "",
-    } = useFlows();
-    const [project, setProject] = useState(exampleContext);
-    const [exampleRoute, setExampleRoute] = useState(exampleScenarioId);
+    const { scenarios, activeIds, dictionary } = useFlows();
     const [page, setPage] = useState<Page>("list");
     const editTerms = page === "dictionary";
     const [draft, setDraft] = useState<Scenario>();
@@ -145,8 +258,6 @@ export const ScenarioEditor = forwardRef<ScenarioEditorHandle, EditorProps>(
       setConfirmDelete(false);
       setPage(nextPage);
       setTerms(dictionary);
-      setProject(exampleContext);
-      setExampleRoute(exampleScenarioId);
       setDraft(next);
       return true;
     }
@@ -159,19 +270,9 @@ export const ScenarioEditor = forwardRef<ScenarioEditorHandle, EditorProps>(
         ),
       });
     }
-    function changeExamples(context: string, scenarioId: string) {
-      setProject(context);
-      setExampleRoute(scenarioId);
-      setDirty(context !== exampleContext || scenarioId !== exampleScenarioId);
-      setSaved(false);
-      setError("");
-    }
     function save() {
       try {
-        if (page === "hints") {
-          flow.setExampleOptions(project.trim(), exampleRoute || undefined);
-          setProject(project.trim());
-        } else if (editTerms) flow.setDictionary(terms);
+        if (editTerms) flow.setDictionary(terms);
         else if (draft) flow.save(draft);
         else return;
         setError("");
@@ -358,91 +459,12 @@ export const ScenarioEditor = forwardRef<ScenarioEditorHandle, EditorProps>(
       );
     }
     if (page === "hints" || page === "notes") {
-      const exampleChoices = scenarios.filter((s) => !isBuiltIn(s.id));
-      const missingRoute =
-        !!exampleRoute && !exampleChoices.some((s) => s.id === exampleRoute);
       return (
         <div className="hm hm-editor hm-scenario-detail">
           {heading(page === "hints" ? hintsTitle : notesTitle)}
           {page === "hints" ? (
             <>
-              <details className="hm-examples">
-                <summary>
-                  {ru ? "Примеры по запросу" : "Examples on demand"}
-                </summary>
-                <div className="hm-example-options">
-                  <p>
-                    {ru
-                      ? "Нажмите «Рассказать подробнее» на карточке. Помощник или выбранный сценарий получит только термин и описание проекта."
-                      : "Choose “Tell me more” on a card. The assistant or selected scenario receives only the term and your project description."}
-                  </p>
-                  <label>
-                    {ru
-                      ? "О проекте (необязательно)"
-                      : "About your project (optional)"}
-                    <textarea
-                      rows={3}
-                      maxLength={1500}
-                      value={project}
-                      placeholder={
-                        ru
-                          ? "Мы делаем сервис доставки книг. Примеры лучше давать на заказах и возвратах."
-                          : "We deliver books. Use orders and returns as examples."
-                      }
-                      onChange={(e) =>
-                        changeExamples(e.currentTarget.value, exampleRoute)
-                      }
-                    />
-                  </label>
-                  <label>
-                    {ru ? "Кто объясняет" : "Explain using"}
-                    <select
-                      value={exampleRoute}
-                      onChange={(e) =>
-                        changeExamples(project, e.currentTarget.value)
-                      }
-                    >
-                      <option value="">
-                        {ru ? "Помощник встречи" : "Meeting assistant"}
-                      </option>
-                      {missingRoute && (
-                        <option value={exampleRoute} disabled>
-                          {ru ? "Сценарий удалён" : "Scenario deleted"}
-                        </option>
-                      )}
-                      {exampleChoices.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <p>
-                    {ru
-                      ? "Настройка действует для всех встреч. Расшифровка и файлы проекта к запросу не добавляются."
-                      : "Applies across meetings. The request excludes the transcript and project files."}
-                    {exampleRoute &&
-                      (ru
-                        ? " В локальном режиме примеры через внешние адреса недоступны."
-                        : "External endpoints are unavailable for examples in local mode.")}
-                  </p>
-                  <button
-                    type="button"
-                    className="hm-example-reset"
-                    disabled={!project && !exampleRoute}
-                    onClick={() => changeExamples("", "")}
-                  >
-                    {ru ? "Сбросить" : "Reset"}
-                  </button>
-                </div>
-              </details>
-              {missingRoute && (
-                <div role="alert" className="hm-error">
-                  {ru
-                    ? "Сценарий удалён. Выберите, кто будет объяснять термины, в разделе «Примеры по запросу»."
-                    : "Scenario deleted. Choose a new assistant or scenario under Examples on demand."}
-                </div>
-              )}
+              <ExampleProject ru={ru} />
               <ScenarioRow
                 label={types.glossary}
                 icon={BookOpen}
@@ -472,14 +494,8 @@ export const ScenarioEditor = forwardRef<ScenarioEditorHandle, EditorProps>(
               {error}
             </div>
           )}
-          <button
-            type="button"
-            className="hm-scenario-done"
-            disabled={page === "hints" && dirty && missingRoute}
-            onClick={page === "hints" && dirty ? save : back}
-          >
-            <Check size={20} aria-hidden />{" "}
-            {page === "hints" && dirty ? t("save") : ru ? "Готово" : "Done"}
+          <button type="button" className="hm-scenario-done" onClick={back}>
+            <Check size={20} aria-hidden /> {ru ? "Готово" : "Done"}
           </button>
         </div>
       );

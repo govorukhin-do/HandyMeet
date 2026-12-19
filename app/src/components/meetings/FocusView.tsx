@@ -17,9 +17,9 @@ import {
 import type { FlowResult, Line } from "../../flows/types.ts";
 import type { MeetingRecord } from "@/bindings";
 import { selectCards, type Cards } from "./focus";
-import { flow } from "../../flows";
+import type { Example, useExplanations } from "./useExplanations";
 import { usePending } from "../../flows/usePending";
-import { selectedTerm } from "./termSelection.ts";
+import { selectedTerm, selectedPassage } from "./termSelection.ts";
 import "./focus.css";
 
 type Action = (action: "pin" | "dismiss", row: FlowResult) => void;
@@ -53,53 +53,87 @@ export function PinHint({
   );
 }
 
-type Explanation =
-  | { stage: "pending" }
-  | { stage: "ready" | "error"; text: string };
-
-function useExplanations(meetingId: number) {
-  const [answers, setAnswers] = useState(new Map<string, Explanation>());
-  const active = useRef(new Map<string, AbortController>());
-  useEffect(() => {
-    const requests = active.current;
-    return () => {
-      for (const request of requests.values()) request.abort();
-      requests.clear();
-    };
-  }, [meetingId]);
-
-  function close(id: string) {
-    active.current.get(id)?.abort();
-    active.current.delete(id);
-    setAnswers((prev) => {
-      if (!prev.has(id)) return prev;
-      const next = new Map(prev);
-      next.delete(id);
-      return next;
-    });
-  }
-
-  function request(row: FlowResult, term: string) {
-    if (active.current.has(row.id)) return;
-    const controller = new AbortController();
-    active.current.set(row.id, controller);
-    const apply = (answer: Explanation) => {
-      if (active.current.get(row.id) !== controller) return;
-      if (answer.stage !== "pending") active.current.delete(row.id);
-      setAnswers((prev) => new Map(prev).set(row.id, answer));
-    };
-    apply({ stage: "pending" });
-    void flow.explainMore(row, term, controller.signal).then(
-      (text) => apply({ stage: "ready", text }),
-      (err) =>
-        apply({
-          stage: "error",
-          text: err instanceof Error ? err.message : String(err),
-        }),
-    );
-  }
-
-  return { answers, close, request };
+function ExampleResult({
+  task,
+  explain,
+  ru,
+}: {
+  task: Example;
+  explain: ReturnType<typeof useExplanations>;
+  ru: boolean;
+}) {
+  const { id, query, row, answer } = task;
+  const pending = answer.stage === "pending" || answer.stage === "slow";
+  const progress = usePending(pending);
+  const [collapsed, setCollapsed] = useState(false);
+  return (
+    <article className="hm-focus-card hm-example-result">
+      <div className="hm-focus-tools">
+        <button
+          type="button"
+          title={query}
+          className="hm-example-fold"
+          aria-expanded={!collapsed}
+          onClick={() => setCollapsed((v) => !v)}
+        >
+          <ChevronRight size={16} aria-hidden />
+          <strong>
+            {ru ? "Пример" : "Example"} · {query}
+          </strong>
+        </button>
+        {progress && <span className="hm-more-progress" aria-hidden />}
+        {answer.stage === "error" && (
+          <button
+            className="hm-example-retry"
+            type="button"
+            onClick={() => {
+              setCollapsed(false);
+              explain.request(query, row, id);
+            }}
+          >
+            {ru ? "Повторить" : "Retry"}
+          </button>
+        )}
+        {pending ? (
+          <button
+            type="button"
+            className="hm-example-cancel"
+            onClick={() => explain.close(id)}
+          >
+            {ru ? "Отменить" : "Cancel"}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="hm-example-dismiss"
+            aria-label={ru ? "Закрыть пример" : "Dismiss example"}
+            onClick={() => explain.close(id)}
+          >
+            <X size={21} />
+          </button>
+        )}
+      </div>
+      {(!collapsed || pending) && (
+        <p
+          className="hm-focus-body"
+          tabIndex={0}
+          role={answer.stage === "error" ? "alert" : undefined}
+        >
+          {answer.stage === "pending"
+            ? ru
+              ? "Ищу пример…"
+              : "Finding example…"
+            : answer.stage === "slow"
+              ? ru
+                ? "Всё ещё ищу…"
+                : "Still looking…"
+              : "text" in answer
+                ? answer.text
+                : null}
+        </p>
+      )}
+    </article>
+  );
 }
 
 function HintCard({
@@ -133,24 +167,6 @@ function HintCard({
     row.scenarioId === "terms" && row.status === "ok"
       ? row.term || (parts ? title : null)
       : null;
-  const answer = explain.answers.get(row.id);
-  const progress = usePending(answer?.stage === "pending");
-  const more =
-    answer?.stage === "pending"
-      ? ru
-        ? "Отменить"
-        : "Cancel"
-      : answer?.stage === "ready"
-        ? ru
-          ? "Свернуть пример"
-          : "Hide example"
-        : answer?.stage === "error"
-          ? ru
-            ? "Повторить"
-            : "Retry"
-          : ru
-            ? "Рассказать подробнее"
-            : "Tell me more";
   return (
     <article className="hm-focus-card" aria-label={title}>
       <div className="hm-focus-tools">
@@ -185,36 +201,23 @@ function HintCard({
           <X size={24} />
         </button>
       </div>
-      <p
-        key={answer?.stage}
-        tabIndex={0}
-        className="hm-focus-body"
-        aria-live="polite"
-      >
-        {answer?.stage === "ready" ? answer.text : body}
-        {answer?.stage === "error" && <span role="alert">{answer.text}</span>}
+      <p tabIndex={0} className="hm-focus-body">
+        {body}
       </p>
       {term && (
         <div className="hm-term-actions">
           <button
             type="button"
             className="hm-more"
-            onClick={() => {
-              if (answer && answer.stage !== "error")
-                return explain.close(row.id);
-              if (!pinned) act("pin", row);
-              explain.request(row, term);
-            }}
+            onClick={() => explain.request(term, row)}
           >
-            {more}
-            {progress && <span aria-hidden className="hm-more-progress" />}
+            {ru ? "Рассказать подробнее" : "Tell me more"}
           </button>
           <button
             type="button"
             className="hm-focus-known"
             aria-label={ru ? "Уже знаю" : "I know this"}
             onClick={() => {
-              explain.close(row.id);
               known(term, row);
             }}
           >
@@ -227,6 +230,7 @@ function HintCard({
 }
 
 type Props = {
+  explain: ReturnType<typeof useExplanations>;
   mode: "hints" | "transcript" | "scenario";
   meeting: MeetingRecord;
   results: FlowResult[];
@@ -270,7 +274,22 @@ function TurnPreview({
   }, [line.text, line.speaker_name, ru]);
   return (
     <div className="hm-turn-preview">
-      <p ref={text} className="hm-focus-turn">
+      <p
+        ref={text}
+        className="hm-focus-turn"
+        tabIndex={0}
+        role="button"
+        aria-haspopup="dialog"
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            expand();
+          }
+        }}
+        onClick={() => {
+          if (window.getSelection()?.isCollapsed !== false) expand();
+        }}
+      >
         <b data-source={line.source}>
           {line.source === "microphone" ? (ru ? "Я" : "Me") : line.speaker_name}
         </b>{" "}
@@ -388,6 +407,7 @@ function useTranscriptHeight(pinned: boolean) {
 }
 
 type PickedTerm = {
+  text: string;
   id: number;
   term: string;
   x: number;
@@ -399,42 +419,73 @@ function useTermSelection(meetingId: number, reading: Line | null) {
   useLayoutEffect(() => {
     setPicked(null);
     const clear = () => setPicked(null);
+    let selecting = false;
+    const begin = (e: PointerEvent) => {
+      if (
+        e.target instanceof window.Element &&
+        e.target.closest(".hm-focus-turns, .hm-turn-detail p")
+      ) {
+        selecting = true;
+        clear();
+      }
+    };
+    const end = () => {
+      selecting = false;
+      update();
+    };
     const update = () => {
+      if (selecting) return;
       const selection = window.getSelection();
       if (!selection || selection.isCollapsed || selection.rangeCount !== 1)
         return clear();
       const range = selection.getRangeAt(0);
-      const start = range.startContainer;
-      const el = (
-        start instanceof window.Element ? start : start.parentElement
-      )?.closest<HTMLElement>("[data-line-id]");
-      if (!el || !el.contains(range.endContainer) || !el.closest(".hm-focus"))
-        return clear();
-      const prefix = range.cloneRange();
-      prefix.selectNodeContents(el);
-      prefix.setEnd(range.startContainer, range.startOffset);
-      const startOffset = prefix.toString().length;
-      const term = selectedTerm(
-        el.textContent ?? "",
-        startOffset,
-        startOffset + range.toString().length,
+      const scope = document.querySelector(
+        reading ? ".hm-turn-detail p" : ".hm-focus-turns",
       );
-      if (!term) return clear();
-      const inDetail = !!el.closest(".hm-turn-detail");
-      if (!!reading !== inDetail) return clear();
+      if (
+        !scope ||
+        !scope.contains(range.startContainer) ||
+        !scope.contains(range.endContainer)
+      )
+        return clear();
+      // Intersect text spans individually so author labels and action buttons
+      // never become input. Both offsets are UTF-16 indices into a single text node.
+      const parts = Array.from(
+        scope.querySelectorAll<HTMLElement>("[data-line-id]"),
+      ).flatMap((el) => {
+        const node = el.firstChild;
+        if (!node || !range.intersectsNode(node)) return [];
+        const text = node.textContent ?? "";
+        const start = range.startContainer === node ? range.startOffset : 0;
+        const end = range.endContainer === node ? range.endOffset : text.length;
+        return start < end ? [{ text, start, end, el }] : [];
+      });
+      const text = selectedPassage(parts);
+      if (!text) return clear();
+      const { el, start, end } = parts[0];
+      const term =
+        parts.length === 1 ? selectedTerm(parts[0].text, start, end) : "";
+      const inDetail = !!reading;
       const rect =
         range.getBoundingClientRect?.() ?? el.getBoundingClientRect();
+      const bounds = scope.getBoundingClientRect();
+      if (
+        bounds.height &&
+        (rect.bottom < bounds.top || rect.top > bounds.bottom)
+      )
+        return clear();
       // Leave the top toolbar (including Stop) accessible.
       const y = rect.top > 98 ? rect.top - 46 : rect.bottom + 6;
       setPicked({
         id: Number(el.dataset.lineId),
+        text,
         term,
         detail: inDetail,
         x: Math.max(
-          84,
-          Math.min(window.innerWidth - 84, rect.left + rect.width / 2),
+          172,
+          Math.min(window.innerWidth - 172, rect.left + rect.width / 2),
         ),
-        y: Math.max(4, Math.min(window.innerHeight - 46, y)),
+        y: Math.max(54, Math.min(window.innerHeight - 46, y)),
       });
     };
     const onScroll = (event: Event) => {
@@ -442,16 +493,20 @@ function useTermSelection(meetingId: number, reading: Line | null) {
         event.target instanceof window.Element &&
         event.target.closest(".hm-focus-turns, .hm-turn-detail")
       )
-        clear();
+        update();
     };
     document.addEventListener("selectionchange", update);
-    document.addEventListener("pointerup", update);
-    window.addEventListener("resize", clear);
+    document.addEventListener("pointerdown", begin);
+    document.addEventListener("pointerup", end);
+    document.addEventListener("pointercancel", end);
+    window.addEventListener("resize", update);
     document.addEventListener("scroll", onScroll, true);
     return () => {
       document.removeEventListener("selectionchange", update);
-      document.removeEventListener("pointerup", update);
-      window.removeEventListener("resize", clear);
+      document.removeEventListener("pointerdown", begin);
+      document.removeEventListener("pointerup", end);
+      document.removeEventListener("pointercancel", end);
+      window.removeEventListener("resize", update);
       document.removeEventListener("scroll", onScroll, true);
     };
   }, [meetingId, reading]);
@@ -459,6 +514,7 @@ function useTermSelection(meetingId: number, reading: Line | null) {
 }
 
 export function FocusView({
+  explain,
   mode,
   meeting,
   results,
@@ -513,7 +569,6 @@ export function FocusView({
     if (reading) detail.current?.showModal();
   }, [reading]);
   const [, refresh] = useState(0);
-  const explain = useExplanations(meeting.id);
   const [pinId, setPinId] = useState<string | null>(null);
   const now = Date.now();
   const { fresh, pinned, next } = selectCards(results, meeting.id, cards, now);
@@ -523,40 +578,84 @@ export function FocusView({
   );
   const current = pinned[index];
   const { divider, height, adjusted } = useTranscriptHeight(!!current);
-  const split = mode !== "transcript" || !!current || fresh.length > 0;
+  const split =
+    mode !== "transcript" ||
+    !!current ||
+    fresh.length > 0 ||
+    explain.answers.size > 0;
+  const freshRef = useRef<HTMLDivElement>(null);
+  const taskCount = explain.answers.size;
+  const beforeCount = useRef(0);
+  useLayoutEffect(() => {
+    if (taskCount > beforeCount.current && freshRef.current)
+      freshRef.current.scrollTop = 0;
+    beforeCount.current = taskCount;
+  }, [taskCount]);
+  function finishSelection() {
+    clearPicked();
+    window.getSelection()?.removeAllRanges();
+    if (reading) detail.current?.close();
+  }
+  function exampleButton(text: string) {
+    return (
+      <button
+        type="button"
+        className="hm-find-example"
+        disabled={text.length > 4000}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => {
+          explain.request(text);
+          finishSelection();
+        }}
+      >
+        {text.length > 4000
+          ? ru
+            ? "До 4000 символов"
+            : "Max 4000 characters"
+          : ru
+            ? "Найти пример"
+            : "Find example"}
+      </button>
+    );
+  }
   const tooLong = !!picked && picked.term.length > 120;
   const searchButton = picked && (
-    <button
-      type="button"
-      className="hm-search-selection"
+    <div
+      className="hm-selected-actions"
       style={{ left: picked.x, top: picked.y }}
-      disabled={tooLong}
-      title={
-        tooLong
-          ? ru
-            ? "Выделите до 120 символов"
-            : "Select up to 120 characters"
-          : picked.term
-      }
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={() => {
-        const target = lines.find((line) => line.id === picked.id);
-        if (!target || target.meeting_id !== meeting.id) return;
-        searchTerm(target, picked.term);
-        clearPicked();
-        window.getSelection()?.removeAllRanges();
-        if (picked.detail) detail.current?.close();
-      }}
     >
-      <Search size={16} aria-hidden />
-      {tooLong
-        ? ru
-          ? "До 120 символов"
-          : "Max 120 characters"
-        : ru
-          ? "Искать термин"
-          : "Look up term"}
-    </button>
+      {picked.term && (
+        <button
+          type="button"
+          className="hm-search-selection"
+          disabled={tooLong}
+          title={
+            tooLong
+              ? ru
+                ? "Выделите до 120 символов"
+                : "Select up to 120 characters"
+              : picked.term
+          }
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            const target = lines.find((line) => line.id === picked.id);
+            if (!target || target.meeting_id !== meeting.id) return;
+            searchTerm(target, picked.term);
+            finishSelection();
+          }}
+        >
+          <Search size={16} aria-hidden />
+          {tooLong
+            ? ru
+              ? "До 120 символов"
+              : "Max 120 characters"
+            : ru
+              ? "Искать термин"
+              : "Look up term"}
+        </button>
+      )}
+      {exampleButton(picked.text)}
+    </div>
   );
   const latest = [...results]
     .reverse()
@@ -578,7 +677,6 @@ export function FocusView({
   function update(action: "pin" | "dismiss", row: FlowResult) {
     if (action === "pin" && !pinned.some((x) => x.id === row.id))
       setPinId(row.id);
-    else explain.close(row.id);
     act(action, row);
   }
   const stopLabel = ru ? "Остановить встречу" : "Stop meeting";
@@ -732,7 +830,7 @@ export function FocusView({
             <p>
               <span data-line-id={reading.id}>{reading.text}</span>
             </p>
-            {picked?.detail && searchButton}
+            {picked?.detail ? searchButton : exampleButton(reading.text)}
           </div>
         </dialog>
       )}
@@ -759,10 +857,21 @@ export function FocusView({
         </div>
       )}
       <div
+        ref={freshRef}
         className="hm-focus-fresh"
         aria-live="polite"
         aria-relevant="additions"
       >
+        {Array.from(explain.answers.values())
+          .reverse()
+          .map((task) => (
+            <ExampleResult
+              key={task.id}
+              task={task}
+              explain={explain}
+              ru={ru}
+            />
+          ))}
         {preview && (
           <article
             className="hm-focus-card hm-preview"
@@ -781,7 +890,7 @@ export function FocusView({
             <p className="hm-focus-body">{preview.text}</p>
           </article>
         )}
-        {fresh.slice(0, preview ? 1 : 2).map((row) => (
+        {fresh.map((row) => (
           <HintCard
             known={known}
             explain={explain}
@@ -792,6 +901,7 @@ export function FocusView({
           />
         ))}
         {mode !== "transcript" &&
+          !taskCount &&
           !preview &&
           !fresh.length &&
           !current &&

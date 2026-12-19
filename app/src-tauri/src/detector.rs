@@ -381,6 +381,53 @@ async fn request(url: &str, text: &str, timeout: Duration) -> Option<Vec<String>
         "options":{"temperature":0,"num_ctx":1024,"num_predict":80},
         "messages":[{"role":"system","content":SYSTEM},{"role":"user","content":text}]
     });
+    let result = chat(url, &body, timeout).await?;
+    let mut terms: Vec<String> =
+        serde_json::from_str(result["message"]["content"].as_str()?).ok()?;
+    terms.truncate(MAX_TERMS);
+    Some(terms)
+}
+
+pub(crate) async fn example(messages: &serde_json::Value) -> Option<String> {
+    let url = loop {
+        {
+            let mut s = service();
+            s.expire(Instant::now());
+            if let Some(url) = s.phase.claim() {
+                break url;
+            }
+            if !matches!(s.phase, Phase::Warming | Phase::Busy(_)) {
+                return None;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    };
+    let _lease = Lease;
+    let body = serde_json::json!({
+      "model":TAG,"stream":false,"think":false,
+      "options":{"temperature":0,"num_ctx":1024,"num_predict":155},
+      "messages":messages
+    });
+    let result = chat(&url, &body, Duration::from_secs(120)).await?;
+    let text = result["message"]["content"].as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({"choices":[{"message":{"content":text}}]}).to_string())
+}
+#[cfg(test)]
+pub(crate) async fn test_prewarm(path: std::path::PathBuf) {
+    run(path, "").await;
+    for _ in 0..800 {
+        if !matches!(service().phase, Phase::Warming) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(matches!(service().phase, Phase::Ready(_)));
+}
+
+async fn chat(url: &str, body: &serde_json::Value, timeout: Duration) -> Option<serde_json::Value> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -402,11 +449,7 @@ async fn request(url: &str, text: &str, timeout: Duration) -> Option<Vec<String>
         }
         bytes.extend_from_slice(&chunk);
     }
-    let result: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    let mut terms: Vec<String> =
-        serde_json::from_str(result["message"]["content"].as_str()?).ok()?;
-    terms.truncate(MAX_TERMS);
-    Some(terms)
+    serde_json::from_slice(&bytes).ok()
 }
 
 async fn warmup(data: &std::path::Path) -> Option<()> {

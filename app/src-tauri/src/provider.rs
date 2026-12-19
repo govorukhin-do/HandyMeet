@@ -60,6 +60,7 @@ fn binary() -> Result<PathBuf, String> {
         .ok_or_else(|| "Не найден Codex CLI. Выберите локальный режим.".into())
 }
 
+pub(crate) mod project;
 mod server;
 #[cfg(test)]
 use server::{chatgpt, safe_thread, Answer};

@@ -15,6 +15,22 @@ test("Сценарии открываются списком, редактор �
     localStorage: window.localStorage,
     IS_REACT_ACT_ENVIRONMENT: true,
   });
+  let selected = null,
+    nextFolder = null,
+    lastError = "",
+    hold;
+  window.project = async (action) => {
+    if (lastError) throw Error(lastError);
+    if (hold) await hold;
+    if (action === "choose" && nextFolder)
+      selected = { ...nextFolder, enabled: true };
+    else if (action === "disable" || action === "enable")
+      selected = { ...selected, enabled: action === "enable" };
+    else if (action === "clear") selected = null;
+    return selected?.enabled === false
+      ? { ...selected, skills: 0, rules: false }
+      : selected;
+  };
   const bundle = await build({
     stdin: {
       contents: `
@@ -46,7 +62,7 @@ test("Сценарии открываются списком, редактор �
         const meet=${JSON.stringify(ru)};
         export const useTranslation=()=>({t:(key)=>meet[key],i18n:{language:"ru"}});
         export const events={};
-        export const invoke=async (command)=>{ if(command==="meeting_get_summary_focus")return "";if(command==="meeting_set_summary_focus")return;throw Error("No native calls in this test") };
+        export const invoke=async (command,args)=>{ if(command==="example_project")return window.project(args.action);if(command==="meeting_get_summary_focus")return "";if(command==="meeting_set_summary_focus")return;throw Error("No native calls in this test") };
       `,
           }));
         },
@@ -118,54 +134,60 @@ test("Сценарии открываются списком, редактор �
       document.body.textContent,
       /Только собеседники|С примером|Формат подсказок/,
     );
-    const openExamples = async () => {
-      const toggle = document.querySelector(".hm-examples summary");
-      assert.equal(toggle?.textContent.trim(), "Примеры по запросу");
-      await act(async () => toggle.click());
-    };
-    await openExamples();
-    const context = () => document.querySelector(".hm-examples textarea");
-    const route = () => document.querySelector(".hm-examples select");
-    assert.equal(context().maxLength, 1500);
-    assert.equal(route().value, "");
-    const copies = flow.getSnapshot().scenarios.slice(2);
-    assert.deepEqual(
-      Array.from(route().options, (o) => o.value),
-      ["", ...copies.map((s) => s.id)],
-    );
-    const project = "Разрабатываем приложение для учёта заказов";
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        window.HTMLTextAreaElement.prototype,
-        "value",
-      ).set.call(context(), project);
-      context().dispatchEvent(new window.Event("input", { bubbles: true }));
-      route().value = copies[0].id;
-      route().dispatchEvent(new window.Event("change", { bubbles: true }));
-    });
-    assert.ok(!flow.getSnapshot().exampleContext);
-    window.confirm = () => false;
-    await click("Назад");
-    assert.equal(context().value, project);
-    await click(ru.save);
-    assert.equal(flow.getSnapshot().exampleContext, project);
-    assert.equal(flow.getSnapshot().exampleScenarioId, copies[0].id);
+    const section = () => document.querySelector(".hm-examples");
+    assert.match(section().textContent, /Без проекта.*Из проекта/);
+    assert.match(section().textContent, /правил.*навык.*Codex.*Gemma/i);
+    assert.equal(section().querySelector("select,textarea,details"), null);
+    assert.equal(section().querySelector("[role=status]"), null);
+    const path = "C:\\Projects\\Demo";
+    nextFolder = { path, rules: true, skills: 3 };
+    const active = () =>
+      section().querySelector('[aria-pressed="true"]')?.textContent;
+    assert.equal(active(), "Без проекта");
+    await click("Из проекта");
+    assert.equal(active(), "Из проекта");
+    await click("Без проекта");
+    assert.equal(active(), "Без проекта");
+    assert.equal(selected.path, path);
+    await click("Из проекта");
+    assert.equal(active(), "Из проекта");
+    assert.equal(section().querySelector("[title]").title, path);
+    assert.match(section().textContent, /Demo.*правил.*3/i);
+    assert.ok(!section().textContent.includes(path));
+    nextFolder = null;
+    await click("Сменить");
+    assert.match(section().textContent, /Demo/);
+    lastError = "Нет правил и навыков";
+    await click("Сменить");
+    assert.match(section().textContent, /Demo.*Нет правил и навыков/);
+    lastError = "";
+    nextFolder = { path: "D:/Other", rules: false, skills: 1 };
+    let release;
+    hold = new Promise((resolve) => (release = resolve));
+    await click("Сменить");
+    assert.equal(section().querySelector("[role=status]"), null);
+    await act(async () => new Promise((r) => setTimeout(r, 330)));
+    assert.ok(section().querySelector("[role=status]"));
+    assert.match(section().textContent, /Demo/);
+    await act(async () => release());
+    hold = null;
+    assert.match(section().textContent, /Other/);
+    assert.ok(section().querySelector("[role=status]"));
+    await click("Сменить");
+    assert.ok(section().querySelector("[role=status]"));
+    await act(async () => new Promise((r) => setTimeout(r, 320)));
+    assert.equal(section().querySelector("[role=status]"), null);
     await click("Назад");
     await click("Подсказки");
-    await openExamples();
-    assert.equal(context().value, project);
-    assert.equal(route().value, copies[0].id);
-    await act(async () => flow.remove(copies[0].id));
-    assert.equal(route().value, copies[0].id);
-    assert.match(document.body.textContent, /Сценарий удалён/);
-    assert.ok(route().selectedOptions[0].disabled);
-    await click("Сбросить");
-    assert.equal(context().value, "");
-    assert.equal(route().value, "");
-    assert.equal(flow.getSnapshot().exampleContext, project);
-    await click(ru.save);
-    assert.ok(!flow.getSnapshot().exampleContext);
-    assert.ok(!flow.getSnapshot().exampleScenarioId);
+    assert.match(section().textContent, /Other/);
+    await click("Назад");
+    lastError = "Папка недоступна";
+    await click("Подсказки");
+    assert.match(section().textContent, /Папка недоступна/);
+    lastError = "";
+    await click("Отвязать");
+    assert.equal(selected, null);
+    assert.match(section().textContent, /Без проекта/);
     await click("Словарь");
     assert.ok(document.querySelector("textarea"));
     await click("Назад");

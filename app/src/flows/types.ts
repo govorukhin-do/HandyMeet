@@ -55,8 +55,6 @@ export type FlowResult = {
 export type HintStyle = "short" | "example";
 export type Config = {
   familiar?: string[];
-  exampleContext?: string;
-  exampleScenarioId?: string;
   hintStyle: HintStyle;
   scenarios: Scenario[];
   activeIds: string[];
@@ -65,6 +63,9 @@ export type Config = {
   modeSelectionVersion?: number;
 };
 export type State = Config & {
+  // Optional integration overrides are scoped to this running flow.
+  exampleContext?: string;
+  exampleScenarioId?: string;
   results: FlowResult[];
   pendingHints: Line[];
   preview?: { line: Line; text: string };

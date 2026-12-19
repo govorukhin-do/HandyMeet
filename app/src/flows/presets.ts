@@ -119,13 +119,5 @@ export function upgradePresets(config: Config): Config {
     dictionaryVersion,
     familiar: config.familiar,
     hintStyle: "short",
-    exampleContext:
-      typeof config.exampleContext === "string"
-        ? config.exampleContext.slice(0, 1500)
-        : "",
-    exampleScenarioId:
-      typeof config.exampleScenarioId === "string"
-        ? config.exampleScenarioId
-        : "",
   };
 }

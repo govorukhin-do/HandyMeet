@@ -35,9 +35,9 @@ function Picker({ meetingId }: { meetingId?: number }) {
     : { hybrid: "Hybrid", cloud: "Cloud", local: "Fully local" };
   const routes = ru
     ? {
-        hybrid: "Поиск локально → объясняет Terra",
-        cloud: "Поиск и объяснения → Terra",
-        local: "Поиск локально → объясняет Gemma",
+        hybrid: "Термины выделяются локально → объясняет Terra",
+        cloud: "Terra выделяет и объясняет термины",
+        local: "Термины выделяются локально → объясняет Gemma",
       }
     : {
         hybrid: "Local detection → Terra explains",
@@ -188,8 +188,8 @@ function Picker({ meetingId }: { meetingId?: number }) {
                     ? "Для подсказок Terra получит названия терминов."
                     : "Terra receives terms for hints."}{" "}
                 {ru
-                  ? "Для итогов Sol получит текст встречи, включая реплики до переключения. Расходуется лимит ChatGPT."
-                  : "Sol receives meeting text for notes, including earlier speech. Uses your ChatGPT plan."}
+                  ? "Для примера Codex может получить выделенный текст, правила и навык проекта. Для итогов Sol получит текст всей встречи. Расходуется лимит ChatGPT."
+                  : "Project examples share rules and skills with Codex. Sol receives the entire transcript for notes. Uses your ChatGPT plan."}
               </p>
               <div className="hm-assistant-actions">
                 <button type="button" onClick={() => send({ type: "cancel" })}>

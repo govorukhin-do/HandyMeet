@@ -3,7 +3,8 @@
 const word =
   /(?:\.(?=net\b))?[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:[‐‑_./'’-][\p{L}\p{N}][\p{L}\p{M}\p{N}]*)*(?:(?:\+\+|#)\d*)?/giu;
 
-export function selectedTerm(text: string, start: number, end: number): string {
+type Slice = { text: string; start: number; end: number };
+function expand({ text, start, end }: Slice, keepPunctuation: boolean): string {
   if (start >= end) return "";
   let first: number | undefined;
   let last = 0;
@@ -14,5 +15,19 @@ export function selectedTerm(text: string, start: number, end: number): string {
     first ??= match.index;
     last = after;
   }
-  return first === undefined ? "" : text.slice(first, last);
+  if (first === undefined) return "";
+  return keepPunctuation
+    ? text.slice(Math.min(start, first), Math.max(end, last)).trim()
+    : text.slice(first, last);
+}
+
+export function selectedTerm(text: string, start: number, end: number) {
+  return expand({ text, start, end }, false);
+}
+
+export function selectedPassage(parts: Slice[]) {
+  return parts
+    .map((part) => expand(part, true))
+    .filter(Boolean)
+    .join("\n");
 }
