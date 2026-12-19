@@ -131,8 +131,9 @@
   flex: none;
   --turn-height: 2.76em;
   --turn-gap: 6px;
-  grid-template-rows: repeat(2, var(--turn-height));
-  grid-auto-rows: var(--turn-height);
+  grid-template-rows: none;
+  grid-auto-rows: max-content;
+  align-content: start;
   height: calc(var(--turn-height) * 2 + var(--turn-gap));
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -160,49 +161,11 @@
   min-width: 0;
   flex: 1;
   line-height: 1.38;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
+  display: block;
+  overflow: visible;
   overflow-wrap: anywhere;
   user-select: text;
 }
-.hm-focus .hm-turn-expand {
-  min-width: 36px;
-  height: 100%;
-  margin-inline-start: 3px;
-}
-.hm-turn-detail {
-  margin: auto;
-  width: calc(100% - 28px);
-  max-width: 620px;
-  color: var(--color-text);
-  background: var(--color-background);
-  border-radius: var(--hint-radius);
-  border: 1px solid var(--color-line);
-  padding: 0;
-}
-.hm-turn-detail::backdrop {
-  background: rgb(0 0 0 / 0.36);
-}
-.hm-turn-detail header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 4px 6px 0 16px;
-}
-.hm-turn-detail p {
-  margin: 0;
-  padding: 4px 16px 18px;
-  font-size: 17px;
-  line-height: 1.5;
-  max-height: 70dvh;
-  overflow-y: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-
 .hm-focus[data-split="false"] .hm-focus-turns {
   flex: 1 1 auto;
   min-height: 0;
@@ -211,11 +174,6 @@
   align-content: start;
   gap: 12px;
   font-size: 16px;
-}
-.hm-focus[data-split="false"] .hm-focus-turn,
-.hm-focus-turns[data-adjusted="true"] .hm-focus-turn {
-  display: block;
-  overflow: visible;
 }
 .hm-focus[data-split="false"] .hm-focus-fresh:empty,
 .hm-focus[data-mode="transcript"] .hm-lookup-slot:empty {
@@ -301,22 +259,27 @@
   display: flex;
   gap: 5px;
   position: fixed;
-  transform: translateX(-50%);
   z-index: 5;
+  user-select: none;
 }
-.hm-focus .hm-search-selection,
-.hm-focus .hm-find-example {
+.hm-focus .hm-selected-actions button {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 30px;
+  padding: 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  border-radius: 8px;
   color: var(--color-background);
   background: var(--color-text);
   border: 1px solid var(--color-line);
-  padding: 0 10px;
-  height: 40px;
-  gap: 6px;
-  font-size: 14px;
-  font-weight: 600;
-  white-space: nowrap;
-  box-shadow: 0 2px 12px rgb(0 0 0 / 0.16);
-  user-select: none;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.16);
+}
+.hm-focus .hm-selected-actions button:disabled {
+  opacity: 0.68;
+  cursor: default;
 }
 .hm-focus .hm-find-example:hover:enabled,
 .hm-focus .hm-search-selection:hover:enabled {
@@ -522,9 +485,6 @@
     --turn-gap: 3px;
     margin: 0 6px 2px;
   }
-  .hm-focus-turn {
-    -webkit-line-clamp: 1;
-  }
   .hm-focus-tools {
     padding-block-start: 0;
   }
@@ -551,9 +511,6 @@
   }
 }
 
-.hm-turn-detail > div > .hm-find-example {
-  margin: 0 16px 12px;
-}
 .hm-focus-fresh .hm-focus-card {
   flex-shrink: 0;
 }

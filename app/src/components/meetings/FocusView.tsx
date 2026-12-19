@@ -19,7 +19,11 @@ import type { MeetingRecord } from "@/bindings";
 import { selectCards, type Cards } from "./focus";
 import type { Example, useExplanations } from "./useExplanations";
 import { usePending } from "../../flows/usePending";
-import { selectedTerm, selectedPassage } from "./termSelection.ts";
+import {
+  selectionPosition,
+  selectedTerm,
+  selectedPassage,
+} from "./termSelection.ts";
 import "./focus.css";
 
 type Action = (action: "pin" | "dismiss", row: FlowResult) => void;
@@ -251,43 +255,26 @@ type Props = {
   failure: string;
 };
 
-function TurnPreview({
-  line,
-  ru,
-  expand,
-}: {
-  line: Line;
-  ru: boolean;
-  expand: () => void;
-}) {
-  const text = useRef<HTMLParagraphElement>(null);
-  const [clipped, setClipped] = useState(false);
-  useLayoutEffect(() => {
-    const el = text.current;
-    if (!el) return;
-    const measure = () => setClipped(el.scrollHeight > el.clientHeight + 1);
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [line.text, line.speaker_name, ru]);
+function TurnPreview({ line, ru }: { line: Line; ru: boolean }) {
+  function selectTurn(turn: HTMLElement) {
+    const text = turn.querySelector("[data-line-id]");
+    if (text) window.getSelection()?.selectAllChildren(text);
+  }
   return (
     <div className="hm-turn-preview">
       <p
-        ref={text}
         className="hm-focus-turn"
         tabIndex={0}
         role="button"
-        aria-haspopup="dialog"
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            expand();
+            selectTurn(event.currentTarget);
           }
         }}
-        onClick={() => {
-          if (window.getSelection()?.isCollapsed !== false) expand();
+        onClick={(event) => {
+          if (window.getSelection()?.isCollapsed !== false)
+            selectTurn(event.currentTarget);
         }}
       >
         <b data-source={line.source}>
@@ -295,16 +282,6 @@ function TurnPreview({
         </b>{" "}
         <span data-line-id={line.id}>{line.text}</span>
       </p>
-      {clipped && (
-        <button
-          type="button"
-          className="hm-turn-expand"
-          title={ru ? "Показать реплику целиком" : "Read full utterance"}
-          onClick={expand}
-        >
-          <ChevronRight size={17} aria-hidden />
-        </button>
-      )}
     </div>
   );
 }
@@ -410,22 +387,38 @@ type PickedTerm = {
   text: string;
   id: number;
   term: string;
-  x: number;
-  y: number;
-  detail: boolean;
+  position: ReturnType<typeof selectionPosition>;
+  multiple: boolean;
 };
-function useTermSelection(meetingId: number, reading: Line | null) {
+function useTermSelection(meetingId: number) {
   const [picked, setPicked] = useState<PickedTerm | null>(null);
   useLayoutEffect(() => {
     setPicked(null);
     const clear = () => setPicked(null);
     let selecting = false;
+    const escape = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        !document.querySelector(".hm-selected-actions")
+      )
+        return;
+      event.preventDefault();
+      window.getSelection()?.removeAllRanges();
+      clear();
+    };
     const begin = (e: PointerEvent) => {
       if (
         e.target instanceof window.Element &&
-        e.target.closest(".hm-focus-turns, .hm-turn-detail p")
+        e.target.closest(".hm-focus-turns")
       ) {
         selecting = true;
+        clear();
+      } else if (
+        e.target instanceof window.Element &&
+        !e.target.closest(".hm-selected-actions") &&
+        document.querySelector(".hm-selected-actions")
+      ) {
+        window.getSelection()?.removeAllRanges();
         clear();
       }
     };
@@ -439,9 +432,7 @@ function useTermSelection(meetingId: number, reading: Line | null) {
       if (!selection || selection.isCollapsed || selection.rangeCount !== 1)
         return clear();
       const range = selection.getRangeAt(0);
-      const scope = document.querySelector(
-        reading ? ".hm-turn-detail p" : ".hm-focus-turns",
-      );
+      const scope = document.querySelector(".hm-focus-turns");
       if (
         !scope ||
         !scope.contains(range.startContainer) ||
@@ -462,39 +453,52 @@ function useTermSelection(meetingId: number, reading: Line | null) {
       });
       const text = selectedPassage(parts);
       if (!text) return clear();
-      const { el, start, end } = parts[0];
-      const term =
-        parts.length === 1 ? selectedTerm(parts[0].text, start, end) : "";
-      const inDetail = !!reading;
-      const rect =
-        range.getBoundingClientRect?.() ?? el.getBoundingClientRect();
+      const backwards =
+        selection.focusNode === range.startContainer &&
+        selection.focusOffset === range.startOffset;
+      const edge = backwards ? parts[0] : parts[parts.length - 1];
+      // Measure just the endpoint text. A multi-line range's bounding box
+      // includes gaps, speaker labels and lines far from the pointer.
+      const fragment = document.createRange();
+      fragment.setStart(edge.el.firstChild!, edge.start);
+      fragment.setEnd(edge.el.firstChild!, edge.end);
       const bounds = scope.getBoundingClientRect();
+      const rects = Array.from(fragment.getClientRects?.() ?? []).filter(
+        (r) => r.width > 0 && r.bottom > bounds.top && r.top < bounds.bottom,
+      );
+      const row =
+        (backwards ? rects[0] : rects[rects.length - 1]) ??
+        edge.el.getBoundingClientRect();
       if (
         bounds.height &&
-        (rect.bottom < bounds.top || rect.top > bounds.bottom)
+        (row.bottom <= bounds.top || row.top >= bounds.bottom)
       )
         return clear();
-      // Leave the top toolbar (including Stop) accessible.
-      const y = rect.top > 98 ? rect.top - 46 : rect.bottom + 6;
+      const term = parts
+        .map((part) => selectedTerm(part.text, part.start, part.end))
+        .filter(Boolean)
+        .join(" ");
       setPicked({
-        id: Number(el.dataset.lineId),
+        id: Number(parts[0].el.dataset.lineId),
         text,
         term,
-        detail: inDetail,
-        x: Math.max(
-          172,
-          Math.min(window.innerWidth - 172, rect.left + rect.width / 2),
+        multiple: parts.length > 1,
+        position: selectionPosition(
+          row,
+          backwards,
+          window.innerWidth,
+          window.innerHeight,
         ),
-        y: Math.max(54, Math.min(window.innerHeight - 46, y)),
       });
     };
     const onScroll = (event: Event) => {
       if (
         event.target instanceof window.Element &&
-        event.target.closest(".hm-focus-turns, .hm-turn-detail")
+        event.target.closest(".hm-focus-turns")
       )
         update();
     };
+    window.addEventListener("keydown", escape);
     document.addEventListener("selectionchange", update);
     document.addEventListener("pointerdown", begin);
     document.addEventListener("pointerup", end);
@@ -502,6 +506,7 @@ function useTermSelection(meetingId: number, reading: Line | null) {
     window.addEventListener("resize", update);
     document.addEventListener("scroll", onScroll, true);
     return () => {
+      window.removeEventListener("keydown", escape);
       document.removeEventListener("selectionchange", update);
       document.removeEventListener("pointerdown", begin);
       document.removeEventListener("pointerup", end);
@@ -509,7 +514,7 @@ function useTermSelection(meetingId: number, reading: Line | null) {
       window.removeEventListener("resize", update);
       document.removeEventListener("scroll", onScroll, true);
     };
-  }, [meetingId, reading]);
+  }, [meetingId]);
   return { picked, clearPicked: () => setPicked(null) };
 }
 
@@ -543,9 +548,7 @@ export function FocusView({
     [meeting.utterances],
   );
   const feed = useRef<HTMLDivElement>(null);
-  const [reading, setReading] = useState<Line | null>(null);
-  const detail = useRef<HTMLDialogElement>(null);
-  const { picked, clearPicked } = useTermSelection(meeting.id, reading);
+  const { picked, clearPicked } = useTermSelection(meeting.id);
   const [following, setFollowing] = useState(true);
   const jumpToLatest = () => {
     const el = feed.current;
@@ -553,7 +556,7 @@ export function FocusView({
     setFollowing(true);
   };
   useLayoutEffect(() => {
-    if (!following || picked || reading) return;
+    if (!following || picked) return;
     const el = feed.current;
     if (!el) return;
     const follow = () => {
@@ -564,10 +567,7 @@ export function FocusView({
     const observer = new ResizeObserver(follow);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [lines, following, picked, reading]);
-  useLayoutEffect(() => {
-    if (reading) detail.current?.showModal();
-  }, [reading]);
+  }, [lines, following, picked]);
   const [, refresh] = useState(0);
   const [pinId, setPinId] = useState<string | null>(null);
   const now = Date.now();
@@ -594,67 +594,59 @@ export function FocusView({
   function finishSelection() {
     clearPicked();
     window.getSelection()?.removeAllRanges();
-    if (reading) detail.current?.close();
-  }
-  function exampleButton(text: string) {
-    return (
-      <button
-        type="button"
-        className="hm-find-example"
-        disabled={text.length > 4000}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => {
-          explain.request(text);
-          finishSelection();
-        }}
-      >
-        {text.length > 4000
-          ? ru
-            ? "До 4000 символов"
-            : "Max 4000 characters"
-          : ru
-            ? "Найти пример"
-            : "Find example"}
-      </button>
-    );
   }
   const tooLong = !!picked && picked.term.length > 120;
   const searchButton = picked && (
     <div
       className="hm-selected-actions"
-      style={{ left: picked.x, top: picked.y }}
+      role="group"
+      aria-label={ru ? "Действия с выделением" : "Selection actions"}
+      style={picked.position}
+      onMouseDown={(event) => event.preventDefault()}
     >
-      {picked.term && (
-        <button
-          type="button"
-          className="hm-search-selection"
-          disabled={tooLong}
-          title={
-            tooLong
-              ? ru
-                ? "Выделите до 120 символов"
-                : "Select up to 120 characters"
-              : picked.term
-          }
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => {
-            const target = lines.find((line) => line.id === picked.id);
-            if (!target || target.meeting_id !== meeting.id) return;
-            searchTerm(target, picked.term);
-            finishSelection();
-          }}
-        >
-          <Search size={16} aria-hidden />
-          {tooLong
+      <button
+        type="button"
+        className="hm-search-selection"
+        disabled={tooLong || !picked.term}
+        title={
+          tooLong
             ? ru
-              ? "До 120 символов"
-              : "Max 120 characters"
-            : ru
-              ? "Искать термин"
-              : "Look up term"}
-        </button>
-      )}
-      {exampleButton(picked.text)}
+              ? "Выделите до 120 символов"
+              : "Select up to 120 characters"
+            : picked.term
+        }
+        onClick={() => {
+          const target = lines.find((line) => line.id === picked.id);
+          if (!target || target.meeting_id !== meeting.id) return;
+          // Keep the anchor for attribution, but send only selected words
+          // when a term crosses a transcript boundary.
+          searchTerm(
+            picked.multiple ? { ...target, text: picked.term } : target,
+            picked.term,
+          );
+          finishSelection();
+        }}
+      >
+        {ru ? "Искать термин" : "Look up term"}
+      </button>
+      <button
+        type="button"
+        className="hm-find-example"
+        disabled={picked.text.length > 4000}
+        title={
+          picked.text.length > 4000
+            ? ru
+              ? "Выделите до 4000 символов"
+              : "Select up to 4000 characters"
+            : undefined
+        }
+        onClick={() => {
+          explain.request(picked.text);
+          finishSelection();
+        }}
+      >
+        {ru ? "Найти пример" : "Find example"}
+      </button>
     </div>
   );
   const latest = [...results]
@@ -789,51 +781,11 @@ export function FocusView({
           <p>{paused ? status : ru ? "Слушаю…" : "Listening…"}</p>
         )}
         {lines.map((line) => (
-          <TurnPreview
-            key={line.id}
-            line={line}
-            ru={ru}
-            expand={() => setReading(line)}
-          />
+          <TurnPreview key={line.id} line={line} ru={ru} />
         ))}
       </div>
       {split && divider}
-      {!picked?.detail && searchButton}
-      {reading && (
-        <dialog
-          ref={detail}
-          className="hm-turn-detail"
-          aria-labelledby="hm-turn-author"
-          onClose={() => setReading(null)}
-          onClick={(event) => {
-            if (event.target === event.currentTarget)
-              event.currentTarget.close();
-          }}
-        >
-          <div>
-            <header>
-              <strong id="hm-turn-author">
-                {reading.source === "microphone"
-                  ? ru
-                    ? "Я"
-                    : "Me"
-                  : reading.speaker_name}
-              </strong>
-              <button
-                type="button"
-                aria-label={ru ? "Закрыть реплику" : "Close utterance"}
-                onClick={() => detail.current?.close()}
-              >
-                <X size={22} />
-              </button>
-            </header>
-            <p>
-              <span data-line-id={reading.id}>{reading.text}</span>
-            </p>
-            {picked?.detail ? searchButton : exampleButton(reading.text)}
-          </div>
-        </dialog>
-      )}
+      {searchButton}
       {current && (
         <div
           className="hm-focus-pinned"

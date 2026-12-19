@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { selectedTerm, selectedPassage } from "./termSelection.ts";
+import {
+  selectedTerm,
+  selectedPassage,
+  selectionPosition,
+} from "./termSelection.ts";
 
 test("expand partial selections at their original positions", () => {
   for (const [term, part] of [
@@ -41,4 +45,28 @@ test("несколько реплик дают только выбранные �
     "начала\nКак это работает?\nПример",
   );
   assert.equal(selectedPassage([{ text: "Привет", start: 6, end: 6 }]), "");
+});
+
+test("actions follow the last selected line in drag direction", () => {
+  const first = { left: 30, right: 325, top: 105, bottom: 124 };
+  const last = { left: 55, right: 432, top: 144, bottom: 165 };
+  const up = selectionPosition(first, true, 450, 540);
+  const down = selectionPosition(last, false, 450, 540);
+  assert.equal(up.top + 30, first.top - 5);
+  assert.equal(down.top, last.bottom + 5);
+  assert.ok(up.left >= 6 && down.left + down.width <= 444);
+  const edge = selectionPosition(
+    { ...last, bottom: 538, top: 518 },
+    false,
+    350,
+    540,
+  );
+  assert.ok(edge.top + 30 < 518);
+  const nearStop = selectionPosition(
+    { ...last, top: 50, bottom: 70 },
+    true,
+    350,
+    540,
+  );
+  assert.ok(nearStop.left + nearStop.width <= 350 - 100);
 });

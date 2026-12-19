@@ -815,23 +815,20 @@ const state = (globalThis.sim = {
     feed.dispatchEvent(new window.Event("scroll"));
   });
   assert.ok(find(".hm-jump-latest"));
-  assert.equal(
-    window.getComputedStyle(find(".hm-focus-turn")).overflow,
-    "hidden",
-  );
-  assert.equal(document.querySelectorAll(".hm-turn-expand").length, 1);
-  await click(".hm-turn-expand");
-  assert.ok(find(".hm-turn-detail[open]").textContent.includes(longLine));
-  await selectWord(find(".hm-turn-detail [data-line-id]"), "про");
-  assert.equal(find(".hm-turn-detail .hm-search-selection").title, "вопросы");
-  assert.equal(
-    find(".hm-turn-detail .hm-search-selection").textContent,
-    "Искать термин",
-  );
-  await selectWord(find(".hm-turn-detail [data-line-id]"), longLine);
-  assert.ok(find(".hm-turn-detail .hm-search-selection").disabled);
-  await click(".hm-turn-detail header button");
-  assert.ok(!document.querySelector(".hm-turn-detail[open]"));
+  const whole = find('.hm-turn-preview [data-line-id="21"]');
+  await click('.hm-turn-preview [data-line-id="21"]');
+  assert.ok(!document.querySelector("dialog"), "Клик не открывает диалог");
+  assert.equal(document.querySelectorAll(".hm-selected-actions button").length, 2);
+  assert.equal(find(".hm-search-selection").textContent, "Искать термин");
+  assert.equal(find(".hm-find-example").textContent, "Найти пример");
+  assert.ok(find(".hm-search-selection").disabled);
+  await turn(() => window.dispatchEvent(new window.KeyboardEvent("keydown",{key:"Escape"})));
+  assert.equal(document.querySelector(".hm-selected-actions"), null);
+  assert.ok(focus());
+  await selectWord(whole, "про");
+  assert.equal(find(".hm-search-selection").title, "вопросы");
+  assert.equal(find(".hm-selected-actions").children.length, 2);
+  assert.equal(window.getComputedStyle(find(".hm-focus-turn")).overflow, "visible");
   assert.equal(document.querySelectorAll(".hm-focus-turn").length, 10);
   await turn(() => {
     const range = document.createRange();
@@ -848,7 +845,10 @@ const state = (globalThis.sim = {
   assert.equal(document.querySelector(".hm-selected-actions"), null);
   await turn(() => document.dispatchEvent(new window.Event("pointerup")));
   assert.equal(find(".hm-find-example").textContent, "Найти пример");
-  assert.equal(document.querySelector(".hm-search-selection"), null);
+  assert.equal(find(".hm-search-selection").textContent, "Искать термин");
+  assert.equal(find(".hm-search-selection").disabled, false);
+  assert.match(find(".hm-search-selection").title, /сорсинг.*дейли.*эй/);
+  assert.ok(!document.querySelector("dialog"));
   assert.ok(find(".hm-selected-actions").style.left);
   await turn(() => window.getSelection().removeAllRanges());
   const pointer = (type, y) =>
@@ -1180,10 +1180,11 @@ const state = (globalThis.sim = {
     );
     await click(".hm-example-dismiss");
     await click('.hm-turn-preview [data-line-id="17"]');
-    assert.ok(find(".hm-turn-detail[open]"));
-    await click(".hm-turn-detail .hm-find-example");
+    assert.equal(document.querySelector("dialog"), null);
+    assert.equal(find(".hm-selected-actions").children.length, 2);
+    await click(".hm-selected-actions .hm-find-example");
     assert.match(JSON.stringify(state.requests.at(-1)), /ивент сорсинг/);
-    assert.equal(document.querySelector(".hm-turn-detail"), null);
+    assert.ok(!document.querySelector("dialog"));
     await click(".hm-example-dismiss");
     assert.equal(state.ends, 0);
     state.hold = false;

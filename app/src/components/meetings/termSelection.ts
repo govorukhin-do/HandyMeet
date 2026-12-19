@@ -31,3 +31,27 @@ export function selectedPassage(parts: Slice[]) {
     .filter(Boolean)
     .join("\n");
 }
+
+// Anchor the two actions at the moving end of the selection. Keep Stop
+// and Close available even when the first transcript row is selected.
+export function selectionPosition(
+  row: { left: number; right: number; top: number; bottom: number },
+  backwards: boolean,
+  viewWidth: number,
+  viewHeight: number,
+) {
+  const above = row.top - 35;
+  const below = row.bottom + 5;
+  const useAbove = backwards
+    ? above >= 2
+    : below + 32 > viewHeight && above >= 2;
+  const top = useAbove ? above : below;
+  const right = viewWidth - (top < 48 ? 112 : 6);
+  const width = Math.min(234, right - 6);
+  const anchor = backwards ? row.left : row.right;
+  return {
+    left: Math.max(6, Math.min(right - width, anchor - width / 2)),
+    top,
+    width,
+  };
+}

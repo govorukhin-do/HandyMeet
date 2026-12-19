@@ -81,7 +81,7 @@ export function MeetingPanel() {
   useEffect(() => {
     if (!compact) return;
     function back(event: KeyboardEvent) {
-      if (document.querySelector(".hm-turn-detail[open]")) return;
+      if (document.querySelector(".hm-selected-actions")) return;
       if (event.key === "Escape" && !event.isComposing && !event.repeat) {
         event.preventDefault();
         event.stopPropagation();
