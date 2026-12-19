@@ -716,3 +716,36 @@ test("a stray suffix after process planning is not a separate application, but a
   await flow.receive(row(3, "Что такое App?"));
   assert.equal(requests.length, 1);
 });
+
+test("join an immediately repeated acronym ending only for a question by the same speaker", async () => {
+  for (const [question, tail, overrides, expected] of [
+    ["Как расшифровывается CAP?", "APP!", {}, true],
+    ["Как расшифровывается CAP…", "APP", { speaker_id: "b" }, false],
+    ["Как расшифровывается CAP…", "APP", { source: "microphone" }, false],
+    ["Как расшифровывается CAP…", "APP", { start_ms: 5600 }, false],
+    ["Мы обсуждали CAP", "APP", {}, false],
+    ["Как расшифровывается CAP…", "App", {}, false],
+    ["Как расшифровывается CAP…", "APP store", {}, false],
+  ] as const) {
+    const { flow, saved } = fixture("hybrid", async () => []);
+    await flow.receive(row(1, question));
+    assert.ok(
+      !flow.getSnapshot().results.some((r) => r.text.startsWith("CAPP\n")),
+    );
+    await flow.receive({
+      ...row(2, tail),
+      start_ms: 5100,
+      end_ms: 6300,
+      ...overrides,
+    });
+    assert.equal(
+      flow.getSnapshot().results.some((r) => r.text.startsWith("CAPP\n")),
+      expected,
+    );
+    assert.deepEqual(
+      saved.filter((r) => r.kind === "transcript").map((r) => r.text),
+      [question, tail],
+    );
+    flow.cancel(88);
+  }
+});

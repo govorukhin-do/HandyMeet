@@ -175,7 +175,7 @@
   gap: 12px;
   font-size: 16px;
 }
-.hm-focus[data-split="false"] .hm-focus-fresh:empty,
+.hm-focus[data-split="false"] .hm-card-feed,
 .hm-focus[data-mode="transcript"] .hm-lookup-slot:empty {
   display: none;
 }
@@ -326,10 +326,7 @@
 .hm-focus-turn b {
   user-select: none;
 }
-.hm-focus-fresh:has(article) {
-  min-height: 84px;
-}
-.hm-focus-fresh {
+.hm-card-feed {
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -338,37 +335,31 @@
   scrollbar-width: thin;
   gap: 10px;
 }
-.hm-focus-pinned {
-  display: flex;
-  flex-direction: column;
-  flex: 0 1 auto;
-  min-height: 85px;
-  max-height: 34%;
-}
-.hm-focus-pinned:has(+ .hm-focus-fresh:empty) {
-  max-height: none;
-}
+.hm-focus-pinned,
+.hm-focus-fresh,
 .hm-focus-card {
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  flex: 0 1 auto;
+  flex: none;
+  min-width: 0;
+}
+.hm-focus-fresh {
+  gap: inherit;
+}
+.hm-focus-fresh:empty {
+  display: none;
+}
+.hm-focus-fresh:has(.hm-focus-empty) {
+  flex: 1;
+}
+.hm-focus-card {
   border-radius: var(--hint-radius);
   background: var(--color-wash);
-  overflow: hidden;
 }
-.hm-focus-fresh .hm-focus-card {
-  min-height: 82px;
-}
-.hm-focus-fresh .hm-focus-card:first-child {
-  background: var(--color-moss-wash);
-}
-.hm-focus-pinned .hm-focus-card {
-  background: color-mix(
-    in srgb,
-    var(--color-logo-primary) 16%,
-    var(--color-background)
-  );
+.hm-pin-nav {
+  display: flex;
+  justify-content: center;
+  align-items: center;
 }
 .hm-focus-tools {
   display: flex;
@@ -377,7 +368,6 @@
   gap: 4px;
   padding: 4px 5px 0 16px;
 }
-/* The two labelled actions stay reachable even when the definition scrolls. */
 .hm-term-actions {
   display: flex;
   justify-content: space-between;
@@ -413,20 +403,15 @@
     animation: none;
   }
 }
-.hm-focus-body [role="alert"] {
+.hm-focus-body[role="alert"] {
   display: block;
   color: var(--color-error);
-}
-.hm-focus-pinned:has(.hm-term-actions),
-.hm-focus-fresh:has(.hm-term-actions),
-.hm-focus-fresh .hm-focus-card:has(.hm-term-actions) {
-  min-height: 116px;
 }
 .hm-focus-card:has(.hm-term-actions) .hm-focus-body {
   margin-bottom: 0;
 }
-.hm-focus-pinned:has(.hm-term-actions) {
-  max-height: 50%;
+.hm-focus-known {
+  margin-inline-start: auto;
 }
 .hm-focus-tools strong {
   min-width: 0;
@@ -456,9 +441,7 @@
   white-space: pre-wrap;
   user-select: text;
   overflow-wrap: anywhere;
-  overflow: auto;
-  scrollbar-width: thin;
-  overscroll-behavior: contain;
+  overflow: visible;
 }
 .hm-focus-empty {
   display: flex;
@@ -477,7 +460,7 @@
     gap: 6px;
     padding: 0 8px 8px;
   }
-  .hm-focus-fresh {
+  .hm-card-feed {
     gap: 6px;
   }
   .hm-focus-turns {
@@ -492,9 +475,6 @@
     margin-block-end: 6px;
     font-size: 17px;
     line-height: 1.35;
-  }
-  .hm-focus-pinned {
-    max-height: 29%;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -511,26 +491,25 @@
   }
 }
 
-.hm-focus-fresh .hm-focus-card {
-  flex-shrink: 0;
+.hm-focus .hm-card-fold {
+  font-size: 14px;
+  padding-inline: 6px;
+  gap: 3px;
 }
-.hm-focus-fresh .hm-example-result {
-  min-height: 48px;
-}
-.hm-focus .hm-example-fold {
-  flex: 1;
-  min-width: 0;
-  gap: 4px;
-  text-align: start;
-}
-.hm-example-fold svg {
-  flex: none;
-}
-.hm-example-fold[aria-expanded="true"] svg {
+.hm-card-fold[aria-expanded="true"] svg {
   transform: rotate(90deg);
 }
-.hm-example-result .hm-focus-body {
-  max-height: 32dvh;
+.hm-inline-example {
+  border-top: 1px solid var(--color-line);
+  margin-top: 10px;
+}
+.hm-example-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 16px 10px;
+  color: var(--color-ink-2);
+  font-size: 14px;
 }
 .hm-focus .hm-example-cancel,
 .hm-focus .hm-example-retry {

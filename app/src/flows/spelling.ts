@@ -55,7 +55,12 @@ function letters(text: string) {
 }
 
 type Run = { value: string; end: number; superseded: boolean };
-type Channel = { run?: Run; design?: number; planning?: number };
+type Channel = {
+  capQuestion?: number;
+  run?: Run;
+  design?: number;
+  planning?: number;
+};
 export type SpellingState = Map<string, Channel>;
 export type SpellingRead = { text: string; run?: Run; possible?: boolean };
 const recent = (then: number | undefined, now: number, ms: number) =>
@@ -76,6 +81,14 @@ export function readSpelling(
   const previous = channel.run;
   channel.run = undefined;
   const raw = line.text.trim();
+  // A repeated suffix across two ASR chunks. Use this only for the
+  // immediate answer in this channel, never as lasting domain evidence.
+  const asked = channel.capQuestion;
+  const target =
+    /^(?:что такое|как расшифровывается)\s+([a-z]+)[?!.…]*$/iu.exec(raw)?.[1];
+  channel.capQuestion = target === "CAP" ? line.end_ms : undefined;
+  if (recent(asked, line.start_ms, 2000) && /^APP[.!…]*$/u.test(raw))
+    return { text: "CAPP" };
   if (design) channel.design = line.end_ms;
   const planning =
     /\bcomput(?:er|ed)[ -]+(?:aid(?:ed)?|edit)[ -]+process[ -]+planning\b/iu;

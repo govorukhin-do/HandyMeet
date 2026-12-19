@@ -38,6 +38,7 @@ export function selectCards(
   meetingId: number,
   state: Cards,
   now: number,
+  retained: readonly FlowResult[] = [],
 ) {
   const pinned = state.pins.filter((pin) => pin.meetingId === meetingId);
   const ids = new Set(pinned.map((p) => p.id));
@@ -65,6 +66,18 @@ export function selectCards(
       fresh.push(card);
       next = r.at + lifetime;
     }
+  }
+  // Keep the parent of a requested example, even when the original
+  // result has expired or left the bounded results list.
+  for (const card of retained) {
+    if (
+      card.meetingId !== meetingId ||
+      ids.has(card.id) ||
+      state.hidden.has(card.id)
+    )
+      continue;
+    ids.add(card.id);
+    fresh.push(card);
   }
   return { pinned, fresh, next };
 }

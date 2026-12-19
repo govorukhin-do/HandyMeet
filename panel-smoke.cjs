@@ -887,7 +887,7 @@ const state = (globalThis.sim = {
   const count = document.querySelectorAll(".hm-focus-fresh article").length;
   const checkCards = () => {
     assert.equal(
-      window.getComputedStyle(find(".hm-focus-fresh")).overflowY,
+      window.getComputedStyle(find(".hm-card-feed")).overflowY,
       "auto",
     );
     assert.equal(
@@ -961,7 +961,7 @@ const state = (globalThis.sim = {
   );
   assert.equal(
     window.getComputedStyle(find(".hm-focus-fresh .hm-focus-body")).overflow,
-    "auto",
+    "visible",
   );
   state.answer = "[SKIP]";
   await say(24, "Хорошо, спасибо", "microphone");
@@ -1098,7 +1098,7 @@ const state = (globalThis.sim = {
   assert.equal(find(".hm-search-selection").title, "текущие вопросы");
   assert.equal(find(".hm-search-selection").textContent, "Искать термин");
   await turn(() =>
-    find(".hm-focus-fresh").dispatchEvent(new window.Event("scroll")),
+    find(".hm-card-feed").dispatchEvent(new window.Event("scroll")),
   );
   await click(".hm-search-selection");
   const request = JSON.stringify(state.requests.at(-1));
@@ -1123,6 +1123,17 @@ const state = (globalThis.sim = {
     assert.ok(!document.querySelector(".hm-more-progress"));
     await wait(325);
     assert.ok(find(".hm-more-progress"));
+    const card = ".hm-focus-fresh article:has(.hm-example-result)";
+    const fold = card + " .hm-hint-fold";
+    assert.ok(find(card + " .hm-example-cancel"));
+    assert.match(find(fold).textContent,/Свернуть/);
+    await click(fold);
+    assert.match(find(fold).textContent,/Раскрыть/);
+    assert.ok(!document.querySelector(card + " .hm-focus-body"));
+    assert.ok(find(card + " .hm-more-progress"));
+    await click(fold);
+    assert.ok(find(card + " .hm-example-cancel"));
+    assert.equal(state.requests.length, before + 1);
     await turn(() => {
       const range = document.createRange();
       range.setStart(
@@ -1162,6 +1173,7 @@ const state = (globalThis.sim = {
     state.answer = "Пример по запросу";
     await turn(() => state.reply());
     assert.match(find(".hm-example-result").textContent, /Пример по запросу/);
+    assert.ok(find(card + " .hm-example-result .hm-focus-body"));
     await click(".hm-example-fold");
     assert.doesNotMatch(
       find(".hm-example-result").textContent,

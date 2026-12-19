@@ -141,3 +141,15 @@ test("use audio time even when channels finish in different order", () => {
     [3, 1, 5, 4],
   );
 });
+
+test("an open example keeps just its parent after expiry without duplicating pinned or hidden cards", () => {
+  const row = hint(2);
+  const view = (state: typeof emptyCards, now = 90000) =>
+    selectCards([row], 3, state, now, [row]);
+  assert.deepEqual(view(emptyCards, 3000).fresh, [row]);
+  assert.deepEqual(view(emptyCards).fresh, [row]);
+  assert.equal(view(emptyCards).next, null);
+  assert.equal(view(updateCards(emptyCards, "pin", row)).fresh.length, 0);
+  assert.equal(view(updateCards(emptyCards, "dismiss", row)).fresh.length, 0);
+  assert.equal(selectCards([], 4, emptyCards, 90000, [row]).fresh.length, 0);
+});

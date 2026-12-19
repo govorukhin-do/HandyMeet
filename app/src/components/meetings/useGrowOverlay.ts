@@ -11,7 +11,7 @@ export function useGrowOverlay(enabled: boolean) {
   useLayoutEffect(() => {
     if (!enabled) return;
     const list = document.querySelector<HTMLElement>(
-      ".hm-focus .hm-focus-fresh",
+      ".hm-focus .hm-card-feed",
     );
     if (!list || typeof window.MutationObserver === "undefined") return;
     const panel = getCurrentWindow();

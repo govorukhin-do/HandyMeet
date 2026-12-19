@@ -57,11 +57,36 @@ export function PinHint({
   );
 }
 
+function FoldButton({
+  kind,
+  collapsed,
+  toggle,
+}: {
+  kind: "hint" | "example";
+  collapsed: boolean;
+  toggle: () => void;
+}) {
+  const ru = useTranslation().i18n.language.startsWith("ru");
+  return (
+    <button
+      type="button"
+      className={"hm-card-fold hm-" + kind + "-fold"}
+      aria-expanded={!collapsed}
+      onClick={toggle}
+    >
+      <ChevronRight size={16} aria-hidden />
+      {collapsed ? (ru ? "Раскрыть" : "Expand") : ru ? "Свернуть" : "Collapse"}
+    </button>
+  );
+}
+
 function ExampleResult({
+  compact = false,
   task,
   explain,
   ru,
 }: {
+  compact?: boolean;
   task: Example;
   explain: ReturnType<typeof useExplanations>;
   ru: boolean;
@@ -70,21 +95,42 @@ function ExampleResult({
   const pending = answer.stage === "pending" || answer.stage === "slow";
   const progress = usePending(pending);
   const [collapsed, setCollapsed] = useState(false);
+  const Container = row ? "section" : "article";
+  if (compact)
+    return (
+      <span className="hm-example-result hm-example-status" role="status">
+        {progress && <span className="hm-more-progress" aria-hidden />}
+        {pending
+          ? ru
+            ? "Ищу пример…"
+            : "Finding example…"
+          : answer.stage === "error"
+            ? ru
+              ? "Ошибка поиска"
+              : "Search failed"
+            : ru
+              ? "Пример готов"
+              : "Example ready"}
+      </span>
+    );
   return (
-    <article className="hm-focus-card hm-example-result">
+    <Container
+      className={
+        row
+          ? "hm-example-result hm-inline-example"
+          : "hm-focus-card hm-example-result"
+      }
+    >
       <div className="hm-focus-tools">
-        <button
-          type="button"
-          title={query}
-          className="hm-example-fold"
-          aria-expanded={!collapsed}
-          onClick={() => setCollapsed((v) => !v)}
-        >
-          <ChevronRight size={16} aria-hidden />
-          <strong>
-            {ru ? "Пример" : "Example"} · {query}
-          </strong>
-        </button>
+        <strong title={query}>
+          {ru ? "Пример" : "Example"}
+          {!row && " · " + query}
+        </strong>
+        <FoldButton
+          kind="example"
+          collapsed={collapsed}
+          toggle={() => setCollapsed((v) => !v)}
+        />
         {progress && <span className="hm-more-progress" aria-hidden />}
         {answer.stage === "error" && (
           <button
@@ -117,7 +163,7 @@ function ExampleResult({
           </button>
         )}
       </div>
-      {(!collapsed || pending) && (
+      {!collapsed && (
         <p
           className="hm-focus-body"
           tabIndex={0}
@@ -136,7 +182,7 @@ function ExampleResult({
                 : null}
         </p>
       )}
-    </article>
+    </Container>
   );
 }
 
@@ -160,6 +206,8 @@ function HintCard({
   counter?: string;
 }) {
   const ru = useTranslation().i18n.language.startsWith("ru");
+  const [collapsed, setCollapsed] = useState(false);
+  const task = explain.answers.get(row.id);
   const close = ru ? "Убрать подсказку" : "Dismiss hint";
   const text = row.text.trim().replace(/\*\*([^*\n]+)\*\*/g, "$1");
   const parts =
@@ -173,55 +221,71 @@ function HintCard({
       : null;
   return (
     <article className="hm-focus-card" aria-label={title}>
+      {counter && (
+        <div className="hm-pin-nav">
+          <button
+            aria-label={ru ? "Предыдущая закреплённая" : "Previous pinned hint"}
+            onClick={previous}
+          >
+            <ChevronLeft size={20} />
+          </button>
+          <span className="hm-focus-count">{counter}</span>
+          <button
+            aria-label={ru ? "Следующая закреплённая" : "Next pinned hint"}
+            onClick={next}
+          >
+            <ChevronRight size={20} />
+          </button>
+        </div>
+      )}
       <div className="hm-focus-tools">
         <strong title={title}>{title}</strong>
-        {counter && (
-          <>
-            <button
-              aria-label={
-                ru ? "Предыдущая закреплённая" : "Previous pinned hint"
-              }
-              onClick={previous}
-            >
-              <ChevronLeft size={20} />
-            </button>
-            <span className="hm-focus-count">{counter}</span>
-            <button
-              aria-label={ru ? "Следующая закреплённая" : "Next pinned hint"}
-              onClick={next}
-            >
-              <ChevronRight size={20} />
-            </button>
-          </>
-        )}
+        <FoldButton
+          kind="hint"
+          collapsed={collapsed}
+          toggle={() => setCollapsed((v) => !v)}
+        />
         <PinHint pin={pinned} onClick={() => act("pin", row)} />
         <button
           type="button"
           className="hm-focus-dismiss"
           aria-label={close}
           title={close}
-          onClick={() => act("dismiss", row)}
+          onClick={() => {
+            if (task) explain.close(task.id);
+            act("dismiss", row);
+          }}
         >
           <X size={24} />
         </button>
       </div>
-      <p tabIndex={0} className="hm-focus-body">
-        {body}
-      </p>
-      {term && (
+      {!collapsed && <p className="hm-focus-body">{body}</p>}
+      {task && (
+        <ExampleResult
+          key={task.id}
+          compact={collapsed}
+          task={task}
+          explain={explain}
+          ru={ru}
+        />
+      )}
+      {!collapsed && term && (
         <div className="hm-term-actions">
-          <button
-            type="button"
-            className="hm-more"
-            onClick={() => explain.request(term, row)}
-          >
-            {ru ? "Рассказать подробнее" : "Tell me more"}
-          </button>
+          {!task && (
+            <button
+              type="button"
+              className="hm-more"
+              onClick={() => explain.request(term, row, row.id)}
+            >
+              {ru ? "Рассказать подробнее" : "Tell me more"}
+            </button>
+          )}
           <button
             type="button"
             className="hm-focus-known"
             aria-label={ru ? "Уже знаю" : "I know this"}
             onClick={() => {
+              if (task) explain.close(task.id);
               known(term, row);
             }}
           >
@@ -296,7 +360,7 @@ function useTranscriptHeight(pinned: boolean) {
     return () => window.removeEventListener("resize", resize);
   }, []);
   // Preserve room for the toolbar, pending chips and a readable hint even
-  // at the minimum Tauri height. A pinned card takes an additional row.
+  // at the minimum Tauri height.
   const min = 44;
   const max = Math.max(min, viewport - (pinned ? 396 : 280));
   const clamp = (height: number) =>
@@ -571,7 +635,15 @@ export function FocusView({
   const [, refresh] = useState(0);
   const [pinId, setPinId] = useState<string | null>(null);
   const now = Date.now();
-  const { fresh, pinned, next } = selectCards(results, meeting.id, cards, now);
+  const tasks = Array.from(explain.answers.values());
+  const standalone = tasks.filter((task) => !task.row).reverse();
+  const { fresh, pinned, next } = selectCards(
+    results,
+    meeting.id,
+    cards,
+    now,
+    tasks.flatMap((task) => (task.row ? [task.row] : [])),
+  );
   const index = Math.max(
     0,
     pinned.findIndex((row) => row.id === pinId),
@@ -584,7 +656,7 @@ export function FocusView({
     fresh.length > 0 ||
     explain.answers.size > 0;
   const freshRef = useRef<HTMLDivElement>(null);
-  const taskCount = explain.answers.size;
+  const taskCount = standalone.length;
   const beforeCount = useRef(0);
   useLayoutEffect(() => {
     if (taskCount > beforeCount.current && freshRef.current)
@@ -786,37 +858,37 @@ export function FocusView({
       </div>
       {split && divider}
       {searchButton}
-      {current && (
+      <div ref={freshRef} className="hm-card-feed">
+        {current && (
+          <div
+            className="hm-focus-pinned"
+            aria-label={ru ? "Закреплённые" : "Pinned"}
+          >
+            <HintCard
+              known={known}
+              explain={explain}
+              key={current.id}
+              row={current}
+              pinned
+              act={update}
+              previous={() =>
+                setPinId(pinned[(index + pinned.length - 1) % pinned.length].id)
+              }
+              next={() => setPinId(pinned[(index + 1) % pinned.length].id)}
+              counter={
+                pinned.length > 1
+                  ? index + 1 + " / " + pinned.length
+                  : undefined
+              }
+            />
+          </div>
+        )}
         <div
-          className="hm-focus-pinned"
-          aria-label={ru ? "Закреплённые" : "Pinned"}
+          className="hm-focus-fresh"
+          aria-live="polite"
+          aria-relevant="additions"
         >
-          <HintCard
-            known={known}
-            explain={explain}
-            key={current.id}
-            row={current}
-            pinned
-            act={update}
-            previous={() =>
-              setPinId(pinned[(index + pinned.length - 1) % pinned.length].id)
-            }
-            next={() => setPinId(pinned[(index + 1) % pinned.length].id)}
-            counter={
-              pinned.length > 1 ? index + 1 + " / " + pinned.length : undefined
-            }
-          />
-        </div>
-      )}
-      <div
-        ref={freshRef}
-        className="hm-focus-fresh"
-        aria-live="polite"
-        aria-relevant="additions"
-      >
-        {Array.from(explain.answers.values())
-          .reverse()
-          .map((task) => (
+          {standalone.map((task) => (
             <ExampleResult
               key={task.id}
               task={task}
@@ -824,59 +896,60 @@ export function FocusView({
               ru={ru}
             />
           ))}
-        {preview && (
-          <article
-            className="hm-focus-card hm-preview"
-            aria-label={ru ? "Начало ответа" : "First part of answer"}
-          >
-            <div className="hm-focus-tools">
-              <strong>{preview.line.label}</strong>
-              <button
-                type="button"
-                aria-label={ru ? "Отменить поиск" : "Cancel lookup"}
-                onClick={() => cancelLookup(preview.line)}
-              >
-                <X size={21} />
-              </button>
-            </div>
-            <p className="hm-focus-body">{preview.text}</p>
-          </article>
-        )}
-        {fresh.map((row) => (
-          <HintCard
-            known={known}
-            explain={explain}
-            key={row.id}
-            row={row}
-            pinned={false}
-            act={update}
-          />
-        ))}
-        {mode !== "transcript" &&
-          !taskCount &&
-          !preview &&
-          !fresh.length &&
-          !current &&
-          !error &&
-          !failure &&
-          !(showLookup && lookups.length > 0) && (
-            <div className="hm-focus-empty">
-              <Lightbulb size={26} strokeWidth={1.6} />
-              <span>
-                {mode === "scenario"
-                  ? ru
-                    ? "Здесь появятся результаты сценария"
-                    : "Scenario results will appear here"
-                  : lines.length
-                    ? ru
-                      ? "Пока без подсказок"
-                      : "No hints yet"
-                    : ru
-                      ? "Здесь появятся подсказки"
-                      : "Hints will appear here"}
-              </span>
-            </div>
+          {preview && (
+            <article
+              className="hm-focus-card hm-preview"
+              aria-label={ru ? "Начало ответа" : "First part of answer"}
+            >
+              <div className="hm-focus-tools">
+                <strong>{preview.line.label}</strong>
+                <button
+                  type="button"
+                  aria-label={ru ? "Отменить поиск" : "Cancel lookup"}
+                  onClick={() => cancelLookup(preview.line)}
+                >
+                  <X size={21} />
+                </button>
+              </div>
+              <p className="hm-focus-body">{preview.text}</p>
+            </article>
           )}
+          {fresh.map((row) => (
+            <HintCard
+              known={known}
+              explain={explain}
+              key={row.id}
+              row={row}
+              pinned={false}
+              act={update}
+            />
+          ))}
+          {mode !== "transcript" &&
+            !taskCount &&
+            !preview &&
+            !fresh.length &&
+            !current &&
+            !error &&
+            !failure &&
+            !(showLookup && lookups.length > 0) && (
+              <div className="hm-focus-empty">
+                <Lightbulb size={26} strokeWidth={1.6} />
+                <span>
+                  {mode === "scenario"
+                    ? ru
+                      ? "Здесь появятся результаты сценария"
+                      : "Scenario results will appear here"
+                    : lines.length
+                      ? ru
+                        ? "Пока без подсказок"
+                        : "No hints yet"
+                      : ru
+                        ? "Здесь появятся подсказки"
+                        : "Hints will appear here"}
+                </span>
+              </div>
+            )}
+        </div>
       </div>
       <div className="hm-lookup-slot">
         {warning && (
