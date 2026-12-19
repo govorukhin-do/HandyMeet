@@ -209,10 +209,11 @@ const state = (globalThis.sim = {
       .textContent.includes("Архивный пример"),
   );
   assert.equal(document.querySelectorAll(".hm-quick-start .hm-mode").length, 2);
-  assert.match(
-    document.querySelector(".hm-mode-summary").textContent,
-    /основные идеи, договорённости и задачи/i,
+  assert.equal(
+    document.querySelector(".hm-quick-start h1").textContent,
+    "Начать встречу со сценарием",
   );
+  assert.ok(!document.querySelector(".hm-mode-summary"));
   const startButton = document.querySelector(".hm-start");
   assert.ok(
     startButton.parentElement.matches(".hm-start-screen"),

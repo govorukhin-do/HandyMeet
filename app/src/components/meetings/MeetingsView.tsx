@@ -822,7 +822,11 @@ export function MeetingsView({
       {checkingSession && !active ? null : !active && !history ? (
         <section key="start" className="hm-start-screen">
           <div className="hm-quick-start hm-root-list">
-            {rootHeading(ru ? "Сценарии встречи" : "Meeting scenarios")}
+            {rootHeading(
+              ru
+                ? "Начать встречу со сценарием"
+                : "Start a meeting with a scenario",
+            )}
             <ModePicker
               select={select}
               report={report}

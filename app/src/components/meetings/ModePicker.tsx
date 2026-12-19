@@ -45,11 +45,6 @@ export function ModePicker({
   }
   return (
     <div className="hm-mode-list">
-      <p className="hm-mode-summary">
-        {ru
-          ? "В итогах всегда будут основные идеи, договорённости и задачи."
-          : "Every summary includes key ideas, agreements and tasks."}
-      </p>
       <div className="hm-mode-actions">
         <span>
           {ru ? "Можно выбрать несколько" : "Choose multiple scenarios"}
@@ -66,7 +61,7 @@ export function ModePicker({
       <div
         className="hm-mode-options"
         role="group"
-        aria-label={ru ? "Сценарии встречи" : "Meeting scenarios"}
+        aria-label={ru ? "Выбор сценариев" : "Select scenarios"}
       >
         {scenarios.map(({ id, name }) => {
           const hint = id === "terms";

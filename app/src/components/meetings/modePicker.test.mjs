@@ -83,10 +83,7 @@ test("switching one scenario preserves others and reset leaves the standard meet
   row("custom").onClick();
   row("ajtb-interview").onClick();
   assert.equal(row("custom")["aria-pressed"], true);
-  assert.match(
-    html(),
-    /В итогах всегда будут основные идеи, договорённости и задачи\./,
-  );
+  assert.doesNotMatch(html(), /hm-mode-summary|В итогах всегда будут/);
   assert.doesNotMatch(
     html(),
     /Обычная встреча|data-configure="regular"|data-mode="regular"/,
@@ -96,8 +93,5 @@ test("switching one scenario preserves others and reset leaves the standard meet
   assert.equal(row("custom")["aria-pressed"], false);
   button("data-reset-modes", true).onClick();
   assert.deepEqual(state.activeIds, []);
-  assert.match(
-    html(),
-    /В итогах всегда будут основные идеи, договорённости и задачи\./,
-  );
+  assert.doesNotMatch(html(), /hm-mode-summary|В итогах всегда будут/);
 });

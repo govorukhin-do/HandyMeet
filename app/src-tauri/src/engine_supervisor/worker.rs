@@ -16,7 +16,8 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 use transcribe_cpp::{
-    Backend, BackendMask, DeviceType, ErrorKind, Feature, Model, ModelOptions, Session, Stream,
+    Backend, BackendMask, DeviceType, ErrorKind, Feature, Model, ModelOptions, Session, SessionOptions,
+    Stream,
 };
 
 /// Prefix on worker log lines so the parent can tell them apart from raw
@@ -277,6 +278,16 @@ fn injected_backend_error() -> Response {
     Response::BackendError("injected backend error".to_string())
 }
 
+// On Windows the default GigaAM CPU pool can stall at synchronization
+// barriers when the desktop is busy. Keep the native defaults elsewhere.
+fn session_threads(variant: &str, cpu: bool, parallelism: usize) -> i32 {
+    if cfg!(windows) && cpu && variant == "gigaam-v4-e2e-rnnt" {
+        (parallelism / 2).clamp(1, 4) as i32
+    } else {
+        0
+    }
+}
+
 fn load(
     path: &Path,
     backend: Backend,
@@ -324,9 +335,6 @@ fn load(
         },
     )
     .map_err(|e| format!("Failed to load model: {e}"))?;
-    let session = model
-        .session()
-        .map_err(|e| format!("Failed to create session: {e}"))?;
     let bound = model.device().ok().map(|d| DeviceInfo::from_device(&d));
     let backend_name = model.backend();
     let info = LoadedInfo {
@@ -349,6 +357,20 @@ fn load(
         supports_long_form: model.supports(Feature::LongForm),
         supports_vocabulary: model.supports(Feature::Vocabulary),
     };
+    let threads = session_threads(
+        &info.variant,
+        !info.on_gpu && info.backend.eq_ignore_ascii_case("cpu"),
+        thread::available_parallelism().map_or(2, usize::from),
+    );
+    if threads > 0 {
+        debug!("GigaAM CPU session with {threads} inference threads");
+    }
+    let session = model
+        .session_with(&SessionOptions {
+            n_threads: threads,
+            ..Default::default()
+        })
+        .map_err(|e| format!("Failed to create session: {e}"))?;
     Ok((session, info))
 }
 
@@ -514,5 +536,21 @@ fn take_stdout_for_protocol() -> io::Result<File> {
             return Err(io::Error::last_os_error());
         }
         Ok(File::from_raw_handle(handle as _))
+    }
+}
+
+#[cfg(all(windows, test))]
+mod dictation_tests {
+    use super::*;
+    #[test]
+    fn windows_gigaam_cpu_keeps_capacity_for_the_desktop() {
+        let variant = "gigaam-v4-e2e-rnnt";
+        assert_eq!(session_threads(variant, true, 8), 4);
+        assert_eq!(session_threads(variant, true, 4), 2);
+        assert_eq!(session_threads(variant, true, 1), 1);
+        assert_eq!(session_threads(variant, true, 24), 4);
+        assert_eq!(session_threads(variant, false, 8), 0);
+        assert_eq!(session_threads("whisper", true, 8), 0);
+        assert_eq!(session_threads("gigaam-v3-ctc", true, 8), 0);
     }
 }
