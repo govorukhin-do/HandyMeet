@@ -1,7 +1,9 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { invoke } from "@tauri-apps/api/core";
 import { events } from "@/bindings";
 import { createFlow } from "./engine.ts";
+import { meetingMode } from "./recognition.ts";
 
 export type {
   Step,
@@ -23,7 +25,9 @@ export { defaultDictionary, glossary } from "./glossary.ts";
 
 const STORAGE_KEY = "handymeet.flows.v1";
 export const flow = createFlow({
-  request: async (url, body, allowExternal, timeoutMs, signal) => {
+  mode: meetingMode,
+  detect: (text) => invoke<string[]>("detect_terms", { text }),
+  request: async (url, body, allowExternal, timeoutMs, signal, preview) => {
     if (signal?.aborted) throw Error("Отменено");
     const requestId = signal ? crypto.randomUUID() : undefined;
     const cancel = () =>
@@ -31,7 +35,20 @@ export const flow = createFlow({
         console.error,
       );
     signal?.addEventListener("abort", cancel, { once: true });
+    let off: (() => void) | undefined;
     try {
+      if (preview && requestId) {
+        off = await getCurrentWebviewWindow()
+          .listen<{ requestId: string; text: string }>(
+            "hint-preview",
+            ({ payload }) => {
+              if (payload.requestId === requestId && !signal?.aborted)
+                preview(payload.text);
+            },
+          )
+          .catch(() => undefined);
+      }
+      if (signal?.aborted) throw Error("Отменено");
       return await invoke<string>("flow_request", {
         url,
         body,
@@ -40,6 +57,7 @@ export const flow = createFlow({
         requestId,
       });
     } finally {
+      off?.();
       signal?.removeEventListener("abort", cancel);
     }
   },

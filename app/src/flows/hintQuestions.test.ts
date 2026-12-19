@@ -77,7 +77,7 @@ test("Когда вопрос «Что такое метод?» отделён �
   assert.equal(results.length, 1);
   assert.match(
     results[0].text,
-    /^RICE\n.*приоритет.*Reach.*Impact.*Confidence.*Effort.*Например/s,
+    /^RICE\n.*приоритет.*Reach.*Impact.*Confidence.*Effort/s,
   );
   assert.equal(results[0].utteranceId, name.id);
   assert.equal(results[0].original, name.text);
@@ -138,7 +138,7 @@ test("Приоритеты по RICE получают локальную кар�
     "Что такое метод R.I.C.E.?",
   ]) {
     const { flow, requests } = fixture();
-    flow.setHintStyle("short");
+    assert.equal(flow.getSnapshot().hintStyle, "short");
     await flow.receive({ ...name, text });
     const result = flow.getSnapshot().results[0];
     assert.match(result?.text ?? "", /^RICE\n/, text);

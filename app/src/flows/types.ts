@@ -49,10 +49,14 @@ export type FlowResult = {
   at: number;
   visible: boolean;
   isHint?: boolean;
+  term?: string;
   runId?: string;
 };
 export type HintStyle = "short" | "example";
 export type Config = {
+  familiar?: string[];
+  exampleContext?: string;
+  exampleScenarioId?: string;
   hintStyle: HintStyle;
   scenarios: Scenario[];
   activeIds: string[];
@@ -63,6 +67,7 @@ export type Config = {
 export type State = Config & {
   results: FlowResult[];
   pendingHints: Line[];
+  preview?: { line: Line; text: string };
   busy: number;
   error: string | null;
 };

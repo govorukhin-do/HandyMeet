@@ -20,6 +20,7 @@ mod meeting;
 mod hint;
 mod flow;
 mod provider;
+mod detector;
 mod memory;
 mod notices;
 mod overlay;
@@ -834,6 +835,7 @@ pub fn run(cli_args: CliArgs) {
             hint::meeting_wake_panel,
             flow::flow_request,
             flow::flow_cancel_request,
+            detector::detect_terms,
             flow::flow_read,
             flow::flow_append,
             flow::flow_folder,
@@ -1292,6 +1294,7 @@ pub fn run(cli_args: CliArgs) {
         // "recording" status if the process goes down uncleanly.
         tauri::RunEvent::Exit => {
             provider::shutdown();
+            detector::shutdown();
             flow::shutdown();
             if let Some(mm) = app.try_state::<Arc<MeetingManager>>() {
                 if mm.is_recording() {

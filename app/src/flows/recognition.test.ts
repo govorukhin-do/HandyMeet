@@ -1,0 +1,444 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createFlow, type Adapters } from "./engine.ts";
+import {
+  modeFromStorage,
+  pickerTransition,
+  lookupTransition,
+  type RecognitionMode,
+} from "./recognition.ts";
+import type { Line } from "./types.ts";
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const row = (id: number, text: string): Line => ({
+  id,
+  meeting_id: 88,
+  source: "system",
+  speaker_name: "Тестовый участник",
+  speaker_id: "a",
+  start_ms: id * 2000,
+  end_ms: id * 2000 + 1500,
+  text,
+});
+function fixture(
+  mode: RecognitionMode,
+  detect: Adapters["detect"],
+  hold = false,
+) {
+  const requests: Record<string, unknown>[] = [];
+  const answers: ((content: string) => void)[] = [];
+  const saved: Record<string, unknown>[] = [];
+  const flow = createFlow({
+    mode: () => mode,
+    detect,
+    load: () => "",
+    save: () => {},
+    read: async () => "",
+    append: async (_, entry) => {
+      saved.push(entry);
+    },
+    request: async (_, body) => {
+      requests.push(body);
+      const text = hold
+        ? await new Promise<string>((ok) => answers.push(ok))
+        : "Ответ";
+      return JSON.stringify({ choices: [{ message: { content: text } }] });
+    },
+  });
+  return { flow, requests, answers, saved };
+}
+test("старые настройки и недоступный провайдер не включают облако помимо выбора", () => {
+  assert.equal(modeFromStorage(null), "hybrid");
+  assert.equal(modeFromStorage("subscription"), "hybrid");
+  assert.equal(modeFromStorage("local"), "local");
+  assert.equal(modeFromStorage("broken"), "local");
+  const chosen = pickerTransition(
+    { tag: "open", mode: "local" },
+    { type: "choose", mode: "cloud" },
+  );
+  assert.deepEqual(chosen, { tag: "confirm", mode: "local", next: "cloud" });
+  assert.deepEqual(pickerTransition(chosen, { type: "cancel" }), {
+    tag: "open",
+    mode: "local",
+  });
+  assert.deepEqual(
+    pickerTransition(
+      { tag: "saving", mode: "local", next: "hybrid" },
+      { type: "failure", message: "нет связи" },
+    ),
+    { tag: "error", mode: "local", message: "нет связи" },
+  );
+});
+test("автомат не принимает ответ после отмены или повторный запуск после ответа", () => {
+  assert.equal(lookupTransition("queued", "start"), "running");
+  assert.equal(lookupTransition("running", "cancel"), "cancelled");
+  assert.equal(lookupTransition("cancelled", "success"), "cancelled");
+  assert.equal(lookupTransition("answered", "start"), "answered");
+  assert.equal(lookupTransition("running", "failure"), "failed");
+});
+test("DevOps в словаре не мешает искать Kafka и Saga. Каждую можно отменить отдельно", async (t) => {
+  const { flow, requests, answers, saved } = fixture(
+    "hybrid",
+    async () => ["DevOps", "Kafka", "Saga", "Kafka", "Выдумка"],
+    true,
+  );
+  t.after(() => flow.cancel(88));
+  const r = flow.receive(
+    row(1, "Закрытая информация. Нам нужны DevOps, Kafka и паттерн Saga."),
+  );
+  await tick();
+  const pending = flow.getSnapshot().pendingHints;
+  assert.deepEqual(
+    pending.map((l) => l.label),
+    ["Kafka", "Saga"],
+  );
+  assert.equal(requests.length, 2);
+  assert.match(flow.getSnapshot().results[0].text, /DevOps/);
+  assert.doesNotMatch(
+    JSON.stringify(requests),
+    /Закрытая информация|Тестовый участник/,
+  );
+  assert.equal(requests[0].handyHint, true);
+  flow.cancelLookup(pending[0]);
+  answers[0]("Лишнее");
+  answers[1]("Saga — пример");
+  await r;
+  assert.equal(saved.filter((s) => s.kind === "transcript").length, 1);
+  assert.equal(flow.getSnapshot().results.length, 2);
+  assert.match(flow.getSnapshot().results[1].text, /Saga/);
+});
+test("локальная ошибка не пересылает всю реплику в облако, обычная речь не расходует подписку", async () => {
+  const { flow, requests } = fixture("hybrid", async () => {
+    throw Error("детектор недоступен");
+  });
+  await flow.receive(row(1, "Обсудили это с коллегами в соседнем кабинете."));
+  assert.equal(requests.length, 0);
+  await flow.receive(row(2, "Что такое токенизация?"));
+  assert.equal(requests.length, 1);
+});
+test("смена режима и остановка не пропускают запоздавший результат детектора", async () => {
+  let ready!: (terms: string[]) => void;
+  const { flow, requests } = fixture(
+    "hybrid",
+    () =>
+      new Promise((done) => {
+        ready = done;
+      }),
+  );
+  const task = flow.receive(row(1, "Выбрали Kafka для очереди"));
+  await tick();
+  await flow.switchAssistant(88, async () => false, "local");
+  ready(["Kafka"]);
+  await task;
+  assert.equal(requests.length, 0);
+});
+test("облачный режим разбирает реплику в облаке без вызова локальной модели", async () => {
+  const { flow, requests } = fixture("cloud", async () => {
+    throw Error("не вызывать");
+  });
+  await flow.receive(row(1, "Нам нужны DevOps, Kafka и паттерн Saga."));
+  assert.equal(requests.length, 1);
+  assert.match(JSON.stringify(requests), /Kafka/);
+  assert.match(JSON.stringify(requests), /Saga/);
+});
+test("уже знаю подавляет автоматические подсказки, ручной поиск остаётся", async () => {
+  const { flow, requests } = fixture("hybrid", async () => ["Kafka"]);
+  flow.markKnown("Kafka");
+  await flow.receive(row(1, "Команда выбрала Kafka"));
+  assert.equal(requests.length, 0);
+  await flow.searchTerm(row(1, "Команда выбрала Kafka"), "Kafka");
+  assert.equal(requests.length, 1);
+  flow.forgetKnown("Kafka");
+  assert.deepEqual(flow.getSnapshot().familiar, []);
+});
+
+test("список знакомых терминов переживает перезапуск, удаление восстанавливает подсказки", async () => {
+  let storage = "";
+  const init = () =>
+    createFlow({
+      mode: () => "local",
+      detect: async () => [],
+      request: async () => "",
+      read: async () => "",
+      append: async () => {},
+      save: (text) => {
+        storage = text;
+      },
+      load: () => storage,
+    });
+  const f = init();
+  f.markKnown("DevOps");
+  const restarted = init();
+  assert.deepEqual(restarted.getSnapshot().familiar, ["devops"]);
+  await restarted.receive(row(5, "Мы используем DevOps."));
+  assert.equal(restarted.getSnapshot().results.length, 0);
+  restarted.forgetKnown("DevOps");
+  await restarted.receive(row(6, "Мы используем DevOps."));
+  assert.equal(restarted.getSnapshot().results.length, 1);
+});
+test("явный вопрос о знакомом термине важнее автоматического фильтра", async () => {
+  const { flow, requests } = fixture("hybrid", async () => []);
+  flow.markKnown("DDD");
+  await flow.receive(row(1, "Что такое DDD?"));
+  assert.equal(requests.length, 1);
+});
+test("при отмене не ждём зависший локальный анализ и не сохраняем превью", async () => {
+  const { flow } = fixture("hybrid", () => new Promise(() => {}));
+  const task = flow.receive(row(1, "Планируем перейти на Redis"));
+  await tick();
+  flow.cancel(88);
+  assert.equal(
+    await Promise.race([
+      task.then(() => true),
+      new Promise((resolve) => setTimeout(() => resolve(false), 50)),
+    ]),
+    true,
+  );
+  assert.equal(flow.getSnapshot().busy, 0);
+});
+test("созвучные термины, часть слова, знакомая подстрока и адрес не передаются", async () => {
+  const { flow, requests } = fixture("hybrid", async () => [
+    "Kaf",
+    "Kafka",
+    "DevOps",
+    "Example",
+    "Выдумка",
+    "dev",
+  ]);
+  await flow.receive(row(1, "Обсудили DevOps, Kafka и dev@Example.org"));
+  assert.equal(requests.length, 1);
+  assert.match(JSON.stringify(requests), /Kafka/);
+});
+test("превью после отмены не возвращается и не сохраняется в историю", async () => {
+  let preview!: (s: string) => void;
+  const flow = createFlow({
+    mode: () => "hybrid",
+    detect: async () => [],
+    load: () => "",
+    save: () => {},
+    read: async () => "",
+    append: async () => {},
+    request: (_, __, ___, ____, _____, partial) => {
+      preview = partial!;
+      return new Promise(() => {});
+    },
+  });
+  const task = flow.receive(row(1, "Что такое Kafka?"));
+  await tick();
+  preview("Короткое определение.");
+  assert.equal(flow.getSnapshot().preview?.text, "Короткое определение.");
+  flow.cancelLookup(flow.getSnapshot().pendingHints[0]);
+  await task;
+  preview("Опоздавший пример.");
+  assert.equal(flow.getSnapshot().preview, undefined);
+  assert.equal(flow.getSnapshot().results.length, 0);
+});
+
+test("перечисление в вопросе даёт два независимых поиска", async () => {
+  const { flow, requests } = fixture("hybrid", async () => ["Kafka", "Redis"]);
+  await flow.receive(row(1, "Что такое Kafka и Redis?"));
+  assert.equal(requests.length, 2);
+  assert.doesNotMatch(JSON.stringify(requests), /Kafka и Redis/);
+});
+test("обычные слова, домены и части URL не передаются как термины", async () => {
+  const { flow, requests } = fixture("hybrid", async () => [
+    "example.org",
+    "index",
+  ]);
+  for (const [i, s] of [
+    "Вернусь.",
+    "Пообедаем.",
+    "example.org",
+    "Открываем https://example.org/index.html",
+  ].entries())
+    await flow.receive(row(i + 1, s));
+  assert.equal(requests.length, 0);
+});
+test("завершение встречи закрывает подсказки и сохраняет остальные данные", async (t) => {
+  const { flow, requests, saved } = fixture(
+    "hybrid",
+    async () => ["Kafka"],
+    true,
+  );
+  t.after(() => flow.cancel(88));
+  const job = flow.receive(row(1, "Рассмотрим Kafka"));
+  await tick();
+  flow.finishMeeting(88);
+  await job;
+  assert.equal(flow.getSnapshot().pendingHints.length, 0);
+  await flow.receive(row(2, "Что такое Redis?"));
+  assert.equal(requests.length, 1);
+  assert.equal(saved.filter((e) => e.kind === "transcript").length, 2);
+});
+test("в облаке передаются фразы, ответ-список даёт отдельные пояснения, выдумки отбрасываются", async () => {
+  const { flow, requests, answers } = fixture("cloud", async () => [], true);
+  const job = flow.receive(row(1, "Планируем сравнить Kafka и Redis в мае."));
+  await tick();
+  answers[0]('["Kafka","Redis","Подмена"]');
+  await tick();
+  assert.equal(requests.length, 3);
+  assert.deepEqual(
+    flow.getSnapshot().pendingHints.map((l) => l.label),
+    ["Kafka", "Redis"],
+  );
+  answers[1]("А");
+  answers[2]("Б");
+  await job;
+});
+test("обрыв многословного термина склеивается только внутри одного канала", async () => {
+  const { flow, requests } = fixture("hybrid", async (text) =>
+    text.includes("канареечный деплой") ? ["канареечный деплой"] : [],
+  );
+  await flow.receive(row(1, "Обсудим канареечный"));
+  await flow.receive({ ...row(2, "Мы слушаем."), source: "microphone" });
+  await flow.receive({ ...row(3, "деплой."), start_ms: 3900 });
+  assert.equal(requests.length, 1);
+  assert.match(JSON.stringify(requests), /канареечный деплой/);
+});
+
+test("короткая карточка запрашивает пример отдельно, только с выбранным контекстом", async () => {
+  const { flow, requests, saved } = fixture("hybrid", async () => []);
+  flow.setExampleOptions("Доставка книг");
+  await flow.receive(row(1, "Про бюджет молчим. Что такое SOLID?"));
+  const card = flow.getSnapshot().results[0];
+  assert.doesNotMatch(card.text, /Например/);
+  assert.equal(requests.length, 0);
+  const n = saved.length;
+  assert.equal(
+    await flow.explainMore(card, "SOLID", new AbortController().signal),
+    "Ответ",
+  );
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].handyHint, true);
+  assert.match(JSON.stringify(requests[0]), /Доставка книг/);
+  assert.match(JSON.stringify(requests[0]), /пример/i);
+  assert.doesNotMatch(JSON.stringify(requests[0]), /бюджет|Тестовый участник/);
+  assert.equal(saved.length, n);
+  assert.equal(flow.getSnapshot().results.length, 1);
+});
+test("проектный обработчик получает только выбранный термин, а следующий шаг — его результат", async () => {
+  const { flow, requests } = fixture("hybrid", async () => []);
+  flow.save({
+    id: "mine",
+    name: "Каталог",
+    source: "both",
+    steps: [
+      {
+        id: "a",
+        name: "данные",
+        kind: "webhook",
+        url: "http://localhost:8001",
+        dependsOn: [],
+        show: false,
+      },
+      {
+        id: "b",
+        name: "пример",
+        kind: "webhook",
+        url: "http://localhost:8002",
+        dependsOn: ["a"],
+      },
+    ],
+  });
+  flow.setExampleOptions("Каталог книг", "mine");
+  await flow.receive(row(1, "Про бюджет молчим. Что такое SOLID?"));
+  assert.equal(requests.length, 0);
+  await flow.explainMore(
+    flow.getSnapshot().results[0],
+    "SOLID",
+    new AbortController().signal,
+  );
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].original, "SOLID");
+  assert.equal(requests[0].context, "Каталог книг");
+  assert.equal(requests[0].trigger, "term_example");
+  assert.equal(
+    requests[1].text,
+    JSON.stringify({ choices: [{ message: { content: "Ответ" } }] }),
+  );
+  assert.doesNotMatch(JSON.stringify(requests), /бюджет|Тестовый участник/);
+  assert.deepEqual(flow.getSnapshot().activeIds, ["terms"]);
+});
+test("внешняя ветка отменяет весь запуск примера в локальном режиме до первого шага", async () => {
+  const { flow, requests } = fixture("local", async () => []);
+  flow.save({
+    id: "mixed",
+    name: "mixed",
+    source: "both",
+    steps: [
+      {
+        id: "a",
+        name: "local",
+        kind: "webhook",
+        url: "http://localhost:8001",
+        dependsOn: [],
+      },
+      {
+        id: "b",
+        name: "remote",
+        kind: "webhook",
+        url: "https://example.org",
+        allowExternal: true,
+        dependsOn: ["a"],
+      },
+    ],
+  });
+  flow.setExampleOptions("", "mixed");
+  await flow.receive(row(1, "SOLID"));
+  const run = () =>
+    flow.explainMore(
+      flow.getSnapshot().results[0],
+      "SOLID",
+      new AbortController().signal,
+    );
+  await assert.rejects(run, /локальн/i);
+  flow.remove("mixed");
+  await assert.rejects(run, /сценарий/i);
+  assert.equal(requests.length, 0);
+});
+test("для примера действуют отмена, смена режима, настроек и остановка встречи", async () => {
+  for (const action of ["cancel", "switch", "options", "stop"]) {
+    const { flow, requests, answers } = fixture("local", async () => [], true);
+    await flow.receive(row(1, "SOLID"));
+    const controller = new AbortController();
+    const running = flow.explainMore(
+      flow.getSnapshot().results[0],
+      "SOLID",
+      controller.signal,
+    );
+    const checked = assert.rejects(running, /отмен/i);
+    await tick();
+    assert.equal(requests.length, 1);
+    if (action === "cancel") controller.abort();
+    if (action === "switch")
+      await flow.switchAssistant(88, async () => true, "hybrid");
+    if (action === "options") flow.setExampleOptions("другой проект");
+    if (action === "stop") flow.finishMeeting(88);
+    answers[0]("Поздний пример");
+    await checked;
+  }
+});
+test("миграция убирает автоматические примеры, сохраняет настройки проекта и знакомые слова", () => {
+  let storage = "";
+  const init = () =>
+    createFlow({
+      load: () => storage,
+      save: (s) => {
+        storage = s;
+      },
+      request: async () => "",
+      append: async () => {},
+      read: async () => "",
+    });
+  const f = init();
+  f.setExampleOptions("Проект");
+  f.markKnown("Kafka");
+  storage = JSON.stringify({ ...JSON.parse(storage), hintStyle: "example" });
+  const v = init();
+  assert.equal(v.getSnapshot().exampleContext, "Проект");
+  assert.equal(v.getSnapshot().hintStyle, "short");
+  assert.deepEqual(v.getSnapshot().familiar, ["kafka"]);
+  assert.throws(() => v.setExampleOptions("a".repeat(1501)));
+  v.setExampleOptions("");
+  assert.equal(init().getSnapshot().exampleContext, "");
+});

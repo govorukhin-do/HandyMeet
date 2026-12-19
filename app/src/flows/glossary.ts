@@ -483,5 +483,15 @@ function compile(map: Map<string, Item>) {
     });
     return lines.join("\n\n");
   }
-  return { normalize, explain, lookup };
+  function unresolved(text: string) {
+    if (!matcher) return text;
+    // Preserve character offsets for overlap checks against the original.
+    return text.replace(matcher, (s) => {
+      const item = map.get(fold(s));
+      return item?.description.trim() && (!item.when || item.when.test(text))
+        ? " ".repeat(s.length)
+        : s;
+    });
+  }
+  return { normalize, explain, lookup, unresolved };
 }

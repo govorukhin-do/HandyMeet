@@ -106,7 +106,15 @@ export const ScenarioEditor = forwardRef<ScenarioEditorHandle, EditorProps>(
     }, [opened, editingStep]);
     const { t, i18n } = useTranslation(undefined, { keyPrefix: "meet" });
     const ru = i18n.language.startsWith("ru");
-    const { scenarios, activeIds, dictionary, hintStyle } = useFlows();
+    const {
+      scenarios,
+      activeIds,
+      dictionary,
+      exampleContext = "",
+      exampleScenarioId = "",
+    } = useFlows();
+    const [project, setProject] = useState(exampleContext);
+    const [exampleRoute, setExampleRoute] = useState(exampleScenarioId);
     const [page, setPage] = useState<Page>("list");
     const editTerms = page === "dictionary";
     const [draft, setDraft] = useState<Scenario>();
@@ -137,6 +145,8 @@ export const ScenarioEditor = forwardRef<ScenarioEditorHandle, EditorProps>(
       setConfirmDelete(false);
       setPage(nextPage);
       setTerms(dictionary);
+      setProject(exampleContext);
+      setExampleRoute(exampleScenarioId);
       setDraft(next);
       return true;
     }
@@ -149,9 +159,19 @@ export const ScenarioEditor = forwardRef<ScenarioEditorHandle, EditorProps>(
         ),
       });
     }
+    function changeExamples(context: string, scenarioId: string) {
+      setProject(context);
+      setExampleRoute(scenarioId);
+      setDirty(context !== exampleContext || scenarioId !== exampleScenarioId);
+      setSaved(false);
+      setError("");
+    }
     function save() {
       try {
-        if (editTerms) flow.setDictionary(terms);
+        if (page === "hints") {
+          flow.setExampleOptions(project.trim(), exampleRoute || undefined);
+          setProject(project.trim());
+        } else if (editTerms) flow.setDictionary(terms);
         else if (draft) flow.save(draft);
         else return;
         setError("");
@@ -214,7 +234,7 @@ export const ScenarioEditor = forwardRef<ScenarioEditorHandle, EditorProps>(
       let name = base;
       for (let n = 2; scenarios.some((s) => s.name === name); n++)
         name = base + " " + n;
-      const copy = cloneScenario(source, name, hintStyle);
+      const copy = cloneScenario(source, name, "short");
       if (switchTo("steps", copy)) modify(copy);
     }
     const back = () => {
@@ -338,39 +358,91 @@ export const ScenarioEditor = forwardRef<ScenarioEditorHandle, EditorProps>(
       );
     }
     if (page === "hints" || page === "notes") {
+      const exampleChoices = scenarios.filter((s) => !isBuiltIn(s.id));
+      const missingRoute =
+        !!exampleRoute && !exampleChoices.some((s) => s.id === exampleRoute);
       return (
         <div className="hm hm-editor hm-scenario-detail">
           {heading(page === "hints" ? hintsTitle : notesTitle)}
           {page === "hints" ? (
             <>
-              <fieldset>
-                <legend>{ru ? "Формат подсказок" : "Hint format"}</legend>
-                <div className="hm-hint-style">
-                  {(["short", "example"] as const).map((style) => (
-                    <button
-                      key={style}
-                      type="button"
-                      aria-pressed={hintStyle === style}
-                      onClick={() => {
-                        try {
-                          flow.setHintStyle(style);
-                          setError("");
-                        } catch (e) {
-                          setError(String(e));
-                        }
-                      }}
+              <details className="hm-examples">
+                <summary>
+                  {ru ? "Примеры по запросу" : "Examples on demand"}
+                </summary>
+                <div className="hm-example-options">
+                  <p>
+                    {ru
+                      ? "Нажмите «Рассказать подробнее» на карточке. Помощник или выбранный сценарий получит только термин и описание проекта."
+                      : "Choose “Tell me more” on a card. The assistant or selected scenario receives only the term and your project description."}
+                  </p>
+                  <label>
+                    {ru
+                      ? "О проекте (необязательно)"
+                      : "About your project (optional)"}
+                    <textarea
+                      rows={3}
+                      maxLength={1500}
+                      value={project}
+                      placeholder={
+                        ru
+                          ? "Мы делаем сервис доставки книг. Примеры лучше давать на заказах и возвратах."
+                          : "We deliver books. Use orders and returns as examples."
+                      }
+                      onChange={(e) =>
+                        changeExamples(e.currentTarget.value, exampleRoute)
+                      }
+                    />
+                  </label>
+                  <label>
+                    {ru ? "Кто объясняет" : "Explain using"}
+                    <select
+                      value={exampleRoute}
+                      onChange={(e) =>
+                        changeExamples(project, e.currentTarget.value)
+                      }
                     >
-                      {style === "short"
-                        ? ru
-                          ? "Коротко"
-                          : "Brief"
-                        : ru
-                          ? "С примером"
-                          : "With example"}
-                    </button>
-                  ))}
+                      <option value="">
+                        {ru ? "Помощник встречи" : "Meeting assistant"}
+                      </option>
+                      {missingRoute && (
+                        <option value={exampleRoute} disabled>
+                          {ru ? "Сценарий удалён" : "Scenario deleted"}
+                        </option>
+                      )}
+                      {exampleChoices.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <p>
+                    {ru
+                      ? "Настройка действует для всех встреч. Расшифровка и файлы проекта к запросу не добавляются."
+                      : "Applies across meetings. The request excludes the transcript and project files."}
+                    {exampleRoute &&
+                      (ru
+                        ? " В локальном режиме примеры через внешние адреса недоступны."
+                        : "External endpoints are unavailable for examples in local mode.")}
+                  </p>
+                  <button
+                    type="button"
+                    className="hm-example-reset"
+                    disabled={!project && !exampleRoute}
+                    onClick={() => changeExamples("", "")}
+                  >
+                    {ru ? "Сбросить" : "Reset"}
+                  </button>
                 </div>
-              </fieldset>
+              </details>
+              {missingRoute && (
+                <div role="alert" className="hm-error">
+                  {ru
+                    ? "Сценарий удалён. Выберите, кто будет объяснять термины, в разделе «Примеры по запросу»."
+                    : "Scenario deleted. Choose a new assistant or scenario under Examples on demand."}
+                </div>
+              )}
               <ScenarioRow
                 label={types.glossary}
                 icon={BookOpen}
@@ -400,8 +472,14 @@ export const ScenarioEditor = forwardRef<ScenarioEditorHandle, EditorProps>(
               {error}
             </div>
           )}
-          <button type="button" className="hm-scenario-done" onClick={back}>
-            <Check size={20} aria-hidden /> {ru ? "Готово" : "Done"}
+          <button
+            type="button"
+            className="hm-scenario-done"
+            disabled={page === "hints" && dirty && missingRoute}
+            onClick={page === "hints" && dirty ? save : back}
+          >
+            <Check size={20} aria-hidden />{" "}
+            {page === "hints" && dirty ? t("save") : ru ? "Готово" : "Done"}
           </button>
         </div>
       );

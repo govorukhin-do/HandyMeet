@@ -553,7 +553,7 @@ test("known onboarding transcription errors are corrected, ambiguous words stay 
   assert.equal(words.normalize("Дели, май и апрель"), "Дели, май и апрель");
 });
 
-test("single built-in hint mode is active by default and switches length for glossary and local inference", async () => {
+test("single built-in hint mode is active by default and keeps glossary and local inference short", async () => {
   const { flow, deps, calls } = fixture(async (_url, _body, external) => {
     assert.equal(external, false);
     return JSON.stringify({
@@ -576,14 +576,13 @@ test("single built-in hint mode is active by default and switches length for glo
     state.scenarios.find((s) => s.id === "terms")?.name,
     "Подсказки",
   );
-  assert.equal(state.hintStyle, "example");
+  assert.equal(state.hintStyle, "short");
   flow.setActive(["terms"]);
   await flow.receive(line);
   await flow.receive({ ...line, id: 2 });
   assert.equal(calls.length, 0);
   assert.equal(flow.getSnapshot().results.length, 1);
-  assert.match(flow.getSnapshot().results[0].text, /Например/);
-  flow.setHintStyle("short");
+  assert.doesNotMatch(flow.getSnapshot().results[0].text, /Например/);
   const restored = createFlow(deps);
   assert.equal(restored.getSnapshot().hintStyle, "short");
   await restored.receive({ ...line, id: 3, text: "Вебхук" });
@@ -600,14 +599,13 @@ test("single built-in hint mode is active by default and switches length for glo
     restored.getSnapshot().results[1].text,
     "Шардирование делит данные.",
   );
-  restored.setHintStyle("example");
   await restored.receive({
     ...line,
     id: 5,
     text: "Где применяют шардирование?",
   });
-  assert.match(JSON.stringify(calls[2].body), /с простым.*примером/i);
-  assert.match(restored.getSnapshot().results[3].text, /Например/);
+  assert.match(JSON.stringify(calls[2].body), /без пример/i);
+  assert.doesNotMatch(restored.getSnapshot().results[3].text, /Например/);
 });
 test("the dictionary bypasses a slow unknown-term request", async () => {
   const waiting = deferred();
@@ -710,7 +708,7 @@ test("migrate original presets once, keeping the custom dictionary, active selec
   );
   assert.ok(snapshot.scenarios.some((s) => s.steps[0].prompt === "По-своему"));
   assert.ok(snapshot.scenarios.some((s) => s.name === "Свои договорённости"));
-  upgraded.setHintStyle("short");
+  upgraded.setExampleOptions("Пример");
   assert.deepEqual(
     createFlow(deps).getSnapshot().scenarios,
     snapshot.scenarios,
@@ -834,7 +832,7 @@ test("После обновления Подсказки слышат микро
       .getSnapshot()
       .results.some((r) => r.text.startsWith("Event Sourcing")),
   );
-  restored.setHintStyle("short");
+  restored.setExampleOptions("Склад");
   assert.equal("hintSource" in JSON.parse(deps.load()), false);
 });
 
@@ -910,7 +908,6 @@ test("Когда с микрофона спрашивают про метод С
     "Liskov Substitution",
     "Interface Segregation",
     "Dependency Inversion",
-    "Например",
   ]) {
     assert.ok(results[0].text.includes(name), name);
   }
@@ -985,12 +982,19 @@ test("Обновление словаря добавляет SOLID один ра
   assert.equal(createFlow(deps).getSnapshot().dictionary, own);
 });
 
-test("В обоих форматах помощник получает вопрос о расшифровке, ближайший контекст и указание раскрывать буквы", async () => {
+test("После миграции любого из двух форматов помощник получает вопрос о расшифровке, ближайший контекст и указание раскрывать буквы", async () => {
   for (const style of ["short", "example"] as const) {
-    const { flow, calls } = fixture(async () =>
+    const {
+      flow: original,
+      calls,
+      deps,
+    } = fixture(async () =>
       JSON.stringify({ choices: [{ message: { content: "[SKIP]" } }] }),
     );
-    flow.setHintStyle(style);
+    original.setActive(["terms"]);
+    deps.save(JSON.stringify({ ...JSON.parse(deps.load()), hintStyle: style }));
+    const flow = createFlow(deps);
+    assert.equal(flow.getSnapshot().hintStyle, "short");
     flow.setActive(["terms"]);
     await flow.receive({ ...line, text: "Что такое HTTP?" });
     await flow.receive({

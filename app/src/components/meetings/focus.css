@@ -405,7 +405,59 @@
   gap: 4px;
   padding: 4px 5px 0 16px;
 }
+/* The two labelled actions stay reachable even when the definition scrolls. */
+.hm-term-actions {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 6px 2px;
+  flex: none;
+}
+.hm-term-actions button {
+  height: 36px;
+  padding-inline: 10px;
+  font-weight: 550;
+  font-size: 14px;
+  white-space: nowrap;
+  gap: 8px;
+}
+.hm-term-actions .hm-more {
+  color: var(--color-text);
+}
+.hm-more-progress {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  animation: hm-more-spin 0.85s linear infinite;
+}
+@keyframes hm-more-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hm-more-progress {
+    animation: none;
+  }
+}
+.hm-focus-body [role="alert"] {
+  display: block;
+  color: var(--color-error);
+}
+.hm-focus-pinned:has(.hm-term-actions),
+.hm-focus-fresh:has(.hm-term-actions),
+.hm-focus-fresh .hm-focus-card:has(.hm-term-actions) {
+  min-height: 116px;
+}
+.hm-focus-card:has(.hm-term-actions) .hm-focus-body {
+  margin-bottom: 0;
+}
+.hm-focus-pinned:has(.hm-term-actions) {
+  max-height: 50%;
+}
 .hm-focus-tools strong {
+  min-width: 0;
   font-size: 18px;
   line-height: 1.25;
   flex: 1;

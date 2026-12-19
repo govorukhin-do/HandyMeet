@@ -17,6 +17,7 @@ import {
 import type { FlowResult, Line } from "../../flows/types.ts";
 import type { MeetingRecord } from "@/bindings";
 import { selectCards, type Cards } from "./focus";
+import { flow } from "../../flows";
 import { usePending } from "../../flows/usePending";
 import { selectedTerm } from "./termSelection.ts";
 import "./focus.css";
@@ -52,7 +53,58 @@ export function PinHint({
   );
 }
 
+type Explanation =
+  | { stage: "pending" }
+  | { stage: "ready" | "error"; text: string };
+
+function useExplanations(meetingId: number) {
+  const [answers, setAnswers] = useState(new Map<string, Explanation>());
+  const active = useRef(new Map<string, AbortController>());
+  useEffect(() => {
+    const requests = active.current;
+    return () => {
+      for (const request of requests.values()) request.abort();
+      requests.clear();
+    };
+  }, [meetingId]);
+
+  function close(id: string) {
+    active.current.get(id)?.abort();
+    active.current.delete(id);
+    setAnswers((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Map(prev);
+      next.delete(id);
+      return next;
+    });
+  }
+
+  function request(row: FlowResult, term: string) {
+    if (active.current.has(row.id)) return;
+    const controller = new AbortController();
+    active.current.set(row.id, controller);
+    const apply = (answer: Explanation) => {
+      if (active.current.get(row.id) !== controller) return;
+      if (answer.stage !== "pending") active.current.delete(row.id);
+      setAnswers((prev) => new Map(prev).set(row.id, answer));
+    };
+    apply({ stage: "pending" });
+    void flow.explainMore(row, term, controller.signal).then(
+      (text) => apply({ stage: "ready", text }),
+      (err) =>
+        apply({
+          stage: "error",
+          text: err instanceof Error ? err.message : String(err),
+        }),
+    );
+  }
+
+  return { answers, close, request };
+}
+
 function HintCard({
+  known,
+  explain,
   row,
   pinned,
   act,
@@ -61,6 +113,8 @@ function HintCard({
   counter,
 }: {
   row: FlowResult;
+  known: (name: string, row: FlowResult) => void;
+  explain: ReturnType<typeof useExplanations>;
   pinned: boolean;
   act: Action;
   previous?: () => void;
@@ -75,6 +129,28 @@ function HintCard({
     text.match(/^([^.!?\n]{1,48}?)(?:\s+[—–]\s+|\n+)([\s\S]+)$/u);
   const title = parts ? parts[1].trim() : row.stepName;
   const body = parts ? parts[2].trim() : text;
+  const term =
+    row.scenarioId === "terms" && row.status === "ok"
+      ? row.term || (parts ? title : null)
+      : null;
+  const answer = explain.answers.get(row.id);
+  const progress = usePending(answer?.stage === "pending");
+  const more =
+    answer?.stage === "pending"
+      ? ru
+        ? "Отменить"
+        : "Cancel"
+      : answer?.stage === "ready"
+        ? ru
+          ? "Свернуть пример"
+          : "Hide example"
+        : answer?.stage === "error"
+          ? ru
+            ? "Повторить"
+            : "Retry"
+          : ru
+            ? "Рассказать подробнее"
+            : "Tell me more";
   return (
     <article className="hm-focus-card" aria-label={title}>
       <div className="hm-focus-tools">
@@ -109,9 +185,43 @@ function HintCard({
           <X size={24} />
         </button>
       </div>
-      <p tabIndex={0} className="hm-focus-body">
-        {body}
+      <p
+        key={answer?.stage}
+        tabIndex={0}
+        className="hm-focus-body"
+        aria-live="polite"
+      >
+        {answer?.stage === "ready" ? answer.text : body}
+        {answer?.stage === "error" && <span role="alert">{answer.text}</span>}
       </p>
+      {term && (
+        <div className="hm-term-actions">
+          <button
+            type="button"
+            className="hm-more"
+            onClick={() => {
+              if (answer && answer.stage !== "error")
+                return explain.close(row.id);
+              if (!pinned) act("pin", row);
+              explain.request(row, term);
+            }}
+          >
+            {more}
+            {progress && <span aria-hidden className="hm-more-progress" />}
+          </button>
+          <button
+            type="button"
+            className="hm-focus-known"
+            aria-label={ru ? "Уже знаю" : "I know this"}
+            onClick={() => {
+              explain.close(row.id);
+              known(term, row);
+            }}
+          >
+            {ru ? "Уже знаю" : "I know this"}
+          </button>
+        </div>
+      )}
     </article>
   );
 }
@@ -130,6 +240,8 @@ type Props = {
   muted: boolean;
   overlay: { checked: boolean; change: (value: boolean) => void };
   lookups: Line[];
+  preview?: { line: Line; text: string };
+  known: (name: string, row: FlowResult) => void;
   cancelLookup: (line: Line) => void;
   searchTerm: (line: Line, term: string) => void;
   failure: string;
@@ -190,7 +302,7 @@ function useTranscriptHeight(pinned: boolean) {
   // Preserve room for the toolbar, pending chips and a readable hint even
   // at the minimum Tauri height. A pinned card takes an additional row.
   const min = 44;
-  const max = Math.max(min, viewport - (pinned ? 348 : 256));
+  const max = Math.max(min, viewport - (pinned ? 396 : 280));
   const clamp = (height: number) =>
     Math.min(max, Math.max(min, Math.round(height)));
   const [preferred, setPreferred] = useState<number | null>(() => {
@@ -360,6 +472,8 @@ export function FocusView({
   muted,
   overlay,
   lookups,
+  known,
+  preview,
   cancelLookup,
   searchTerm,
   failure,
@@ -399,6 +513,7 @@ export function FocusView({
     if (reading) detail.current?.showModal();
   }, [reading]);
   const [, refresh] = useState(0);
+  const explain = useExplanations(meeting.id);
   const [pinId, setPinId] = useState<string | null>(null);
   const now = Date.now();
   const { fresh, pinned, next } = selectCards(results, meeting.id, cards, now);
@@ -463,6 +578,7 @@ export function FocusView({
   function update(action: "pin" | "dismiss", row: FlowResult) {
     if (action === "pin" && !pinned.some((x) => x.id === row.id))
       setPinId(row.id);
+    else explain.close(row.id);
     act(action, row);
   }
   const stopLabel = ru ? "Остановить встречу" : "Stop meeting";
@@ -626,6 +742,8 @@ export function FocusView({
           aria-label={ru ? "Закреплённые" : "Pinned"}
         >
           <HintCard
+            known={known}
+            explain={explain}
             key={current.id}
             row={current}
             pinned
@@ -645,10 +763,36 @@ export function FocusView({
         aria-live="polite"
         aria-relevant="additions"
       >
-        {fresh.map((row) => (
-          <HintCard key={row.id} row={row} pinned={false} act={update} />
+        {preview && (
+          <article
+            className="hm-focus-card hm-preview"
+            aria-label={ru ? "Начало ответа" : "First part of answer"}
+          >
+            <div className="hm-focus-tools">
+              <strong>{preview.line.label}</strong>
+              <button
+                type="button"
+                aria-label={ru ? "Отменить поиск" : "Cancel lookup"}
+                onClick={() => cancelLookup(preview.line)}
+              >
+                <X size={21} />
+              </button>
+            </div>
+            <p className="hm-focus-body">{preview.text}</p>
+          </article>
+        )}
+        {fresh.slice(0, preview ? 1 : 2).map((row) => (
+          <HintCard
+            known={known}
+            explain={explain}
+            key={row.id}
+            row={row}
+            pinned={false}
+            act={update}
+          />
         ))}
         {mode !== "transcript" &&
+          !preview &&
           !fresh.length &&
           !current &&
           !error &&

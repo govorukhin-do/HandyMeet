@@ -46,7 +46,8 @@ import { needsExternal } from "./editor";
 import { useQuickStart } from "./useQuickStart";
 import { useOverlaySetting } from "./HintOverlay";
 import { ModePicker } from "./ModePicker";
-import { AssistantSelector, readCodexPreference } from "./AssistantSelector";
+import { AssistantSelector } from "./AssistantSelector";
+import { defaultMode, refineKey, rememberMode } from "../../flows/recognition";
 import { NotesView } from "./NotesView";
 import "./meeting.css";
 import { FocusView, PinHint } from "./FocusView";
@@ -166,7 +167,7 @@ export function MeetingsView({
   }, []);
   const { t, i18n } = useTranslation(undefined, { keyPrefix: "meet" });
   const ru = i18n.language.startsWith("ru");
-  const { scenarios, activeIds, results, busy, error, pendingHints } =
+  const { scenarios, activeIds, results, busy, error, pendingHints, preview } =
     useFlows();
   const overlay = useOverlaySetting(compact, quick);
 
@@ -343,6 +344,7 @@ export function MeetingsView({
   }, [active?.utterances.length, recording, tab, compact]);
   useLayoutEffect(() => {
     if (session?.status !== "done") return;
+    flow.finishMeeting(session.id);
     setArchive((current) => mergeMeeting(current, session));
     setSession(null);
     openHistory();
@@ -354,14 +356,19 @@ export function MeetingsView({
     if (session || pending) return;
     void run(async () => {
       await restore();
+      const mode = defaultMode();
       const m = unwrap(
         await commands.startMeeting({
           title: t("meeting") + " · " + new Date().toLocaleString(),
           your_name: null,
           system_audio_device: null,
-          use_codex: readCodexPreference(),
+          use_codex: mode !== "local",
+          refine_audio: localStorage.getItem(refineKey) === "true",
         }),
       );
+      rememberMode(m.id, mode);
+      if (mode !== "cloud" && activeIds.includes("terms"))
+        void invoke("detect_terms", { text: "" }).catch(report);
       setControls({ muted: false, paused: false });
       openMeeting();
       setSession((previous) => mergeMeeting(previous, m));
@@ -371,6 +378,7 @@ export function MeetingsView({
   function stop() {
     void run(async () => {
       const stopped = unwrap(await commands.stopMeeting());
+      flow.finishMeeting(stopped.id);
       setSession((current) =>
         current?.id === stopped.id ? mergeMeeting(current, stopped) : current,
       );
@@ -764,6 +772,17 @@ export function MeetingsView({
         muted={controls.muted}
         overlay={overlay}
         lookups={lookups}
+        preview={
+          preview && lookups.includes(preview.line) ? preview : undefined
+        }
+        known={(name, row) => {
+          try {
+            flow.markKnown(name);
+            setCards((previous) => updateCards(previous, "dismiss", row));
+          } catch (e) {
+            report(e);
+          }
+        }}
         cancelLookup={flow.cancelLookup}
         searchTerm={(line, term) => {
           void flow.searchTerm(line, term).catch(report);

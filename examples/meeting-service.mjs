@@ -19,7 +19,7 @@ export function createService() {
         if (size > 256 * 1024) return respond(413);
         parts.push(chunk);
       }
-      const { text, speaker, inputs, replay } = JSON.parse(Buffer.concat(parts).toString("utf8"));
+      const { text, speaker, inputs, replay, trigger, context } = JSON.parse(Buffer.concat(parts).toString("utf8"));
       if (typeof text !== "string" || !Array.isArray(inputs)) return respond(400);
       const term = /\bSLA\b/i.test(text);
       switch (req.url) {
@@ -30,6 +30,12 @@ export function createService() {
         case "/card": {
           const items = inputs.map(item => item.text).filter(Boolean);
           if (!items.length) return respond(204);
+          if (trigger === "term_example") {
+            const project = context || "Служба поддержки";
+            return respond(200, items[0] + "\n\n" + project +
+              ". Например, по SLA на первый ответ есть 15 минут. Если клиент написал в 10:00, ответить нужно до 10:15.\n" +
+              items.slice(1).join("\n"));
+          }
           return respond(200, (replay ? "Повтор" : "SLA") + " · " + speaker + "\n" + items.join("\n"));
         }
         default:

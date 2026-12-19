@@ -254,10 +254,14 @@
   font-size: 16px;
 }
 .hm-assistant-options > [data-assistant] {
-  grid-template-columns: 22px 1fr auto 20px;
+  grid-template-columns: 22px minmax(0, 1fr) 20px;
   padding: 9px 13px;
   min-height: 55px;
   gap: 10px;
+}
+.hm-assistant-route {
+  display: grid;
+  gap: 3px;
 }
 .hm-assistant-options small {
   font-size: 14px;
@@ -314,4 +318,20 @@
   .hm-assistant-options small {
     font-size: 13px;
   }
+}
+
+.hm-familiar summary {
+  cursor: pointer;
+  font-size: 14px;
+  padding-block: 6px;
+}
+.hm-familiar button {
+  cursor: pointer;
+  border-radius: 12px;
+  background: var(--color-wash);
+  font-size: 14px;
+  padding: 6px 10px;
+  margin: 3px;
+  overflow-wrap: anywhere;
+  max-width: 100%;
 }

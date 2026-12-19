@@ -166,6 +166,7 @@ fn endpoint(raw: &str, external: bool) -> Result<Url,String> {
 #[tauri::command]
 #[specta::specta]
 pub async fn flow_request(
+    window: tauri::WebviewWindow,
     url: String,
     body: Value,
     allow_external: bool,
@@ -174,7 +175,14 @@ pub async fn flow_request(
 ) -> Result<String, String> {
     if url=="http://127.0.0.1:12468/handymeet/assistant" {
         let id=body["meetingId"].as_i64().ok_or("Не указана встреча")?;
-        let request = crate::provider::route(id, body, timeout_ms);
+        use tauri::Emitter;
+        let preview = request_id.clone().map(|key| {
+            std::sync::Arc::new(move |text: String| {
+                let event = serde_json::json!({"requestId": key, "text": text});
+                let _ = window.emit_to(tauri::EventTarget::webview_window(window.label()), "hint-preview", event);
+            }) as crate::provider::Preview
+        });
+        let request = crate::provider::route_with_preview(id, body, timeout_ms, preview);
         return match request_id {
             Some(key) => run_lookup(key, request).await,
             None => request.await,
@@ -290,7 +298,13 @@ fn managed(url:&Url)->bool {
 }
 
 #[cfg(windows)]
-static SERVER:Mutex<Option<std::process::Child>>=Mutex::new(None);
+struct LocalServer {
+    child: std::process::Child,
+    // Dropping the handle also stops the model runner launched by Ollama.
+    _job: std::os::windows::io::OwnedHandle,
+}
+#[cfg(windows)]
+static SERVER: Mutex<Option<LocalServer>> = Mutex::new(None);
 #[cfg(windows)]
 fn ensure_server()->Result<(),String> {
     use std::process::{Command,Stdio};
@@ -299,8 +313,8 @@ fn ensure_server()->Result<(),String> {
     let mut guard=SERVER.lock().map_err(error)?;
     let addr=SocketAddr::from(([127,0,0,1],12468));
     let ready=|| TcpStream::connect_timeout(&addr,Duration::from_millis(150)).is_ok();
-    if let Some(child)=guard.as_mut(){
-        if child.try_wait().map_err(error)?.is_none(){
+    if let Some(server)=guard.as_mut(){
+        if server.child.try_wait().map_err(error)?.is_none(){
             return if ready(){Ok(())}else{Err("Локальный обработчик ещё не готов".into())}
         }
         *guard=None;
@@ -313,9 +327,15 @@ fn ensure_server()->Result<(),String> {
         .env("CUDA_VISIBLE_DEVICES","-1").env("ROCR_VISIBLE_DEVICES","-1").env("GGML_VK_VISIBLE_DEVICES","-1")
         .env("OLLAMA_NUM_PARALLEL","1").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .creation_flags(0x08000000).spawn().map_err(|_|"Ollama не найдена. Проверьте путь или выберите собственный адрес модели.")?;
+    use std::os::windows::io::AsRawHandle;
+    let job=crate::detector::runner_job(child.as_raw_handle()).map_err(|err|{
+        let _=child.kill();
+        let _=child.wait();
+        format!("Не удалось запустить локальный обработчик в отдельной группе: {err}")
+    })?;
     for _ in 0..60 {
         if child.try_wait().map_err(error)?.is_some(){return Err("Ollama завершилась при запуске".into())}
-        if ready(){*guard=Some(child);return Ok(())}
+        if ready(){*guard=Some(LocalServer{child,_job:job});return Ok(())}
         std::thread::sleep(Duration::from_millis(100));
     }
     let _=child.kill();
@@ -326,9 +346,9 @@ fn ensure_server()->Result<(),String> {
 pub fn shutdown(){
     #[cfg(windows)]
     if let Ok(mut server)=SERVER.lock(){
-        if let Some(mut child)=server.take(){
-            let _=child.kill();
-            let _=child.wait();
+        if let Some(mut instance)=server.take(){
+            drop(instance._job);
+            let _=instance.child.wait();
         }
     }
 }
@@ -351,8 +371,8 @@ fn offline_gemma_smoke(){
     let value=serde_json::json!({"model":"gemma3:4b","temperature":0.15,"max_tokens":130,"stream":false,
         "messages":[{"role":"system","content":"Коротко объясни термин по-русски. Приведи один простой пример."},
                     {"role":"user","content":"Мы используем вебхуки для обработки платежей."}]});
-    let response=tauri::async_runtime::block_on(flow_request(
-        "http://127.0.0.1:12468/v1/chat/completions".into(),value,false,90000,None)).unwrap();
+    let response=tauri::async_runtime::block_on(send_request(
+        "http://127.0.0.1:12468/v1/chat/completions".into(),value,false,90000)).unwrap();
     let output:Value=serde_json::from_str(&response).unwrap();
     let text=output["choices"][0]["message"]["content"].as_str().unwrap();
     println!("Synthetic prompt answer: {}",text);

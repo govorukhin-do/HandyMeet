@@ -2,6 +2,7 @@ use crate::meeting::{control::Controls, types::MeetingControl};
 use crate::meeting::capture::{self, CaptureHandle};
 use crate::meeting::diarize::{self, SpeakerTracker};
 use crate::meeting::notes;
+use crate::meeting::refine_audio::Review;
 use crate::meeting::store::MeetingStore;
 use crate::meeting::types::{
     AudioSource, MeetingListItem, MeetingRecord, MeetingStartOptions, MeetingStatus,
@@ -23,27 +24,112 @@ use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
 const FRAME_SAMPLES: usize = 480; // 30 ms at 16 kHz
-const MIN_SPEECH_FRAMES: usize = 20; // 600 ms
-const MAX_SPEECH_FRAMES: usize = 200; // 6 s max for timely hints during monologues
-const HANGOVER_FRAMES: usize = 10;
+const MIN_VOICE_SAMPLES: usize = 4 * FRAME_SAMPLES; // Ignore isolated clicks.
+const PRE_ROLL_SAMPLES: usize = 3 * FRAME_SAMPLES; // Preserve softer consonants.
+const MAX_SPEECH_SAMPLES: usize = 200 * FRAME_SAMPLES;
+const PACKET_TIMEOUT: Duration = Duration::from_millis(250);
 const ENERGY_THRESHOLD: f32 = 0.012;
 
+#[derive(Default)]
+enum SpeechPhase {
+    #[default]
+    Listening,
+    Speaking,
+    Gap { quiet: usize },
+}
+
+#[derive(Default)]
 struct SourceVad {
-    speaking: bool,
-    hangover: usize,
+    phase: SpeechPhase,
+    voiced: usize,
     buffer: Vec<f32>,
     start_ms: i64,
+    follows_cut: bool,
 }
 
 impl SourceVad {
     fn new() -> Self {
-        Self {
-            speaking: false,
-            hangover: 0,
-            buffer: Vec::new(),
-            start_ms: 0,
-        }
+        Self::default()
     }
+
+    // Commit longer turns on the first short breath. During a short
+    // utterance keep a slightly longer pause for abbreviations and names.
+    fn pause_samples(&self) -> usize {
+        let frames = match self.buffer.len() / FRAME_SAMPLES {
+            0..=79 => 8,   // 240 ms
+            80..=149 => 5, // 150 ms
+            _ => 4,        // 120 ms
+        };
+        frames * FRAME_SAMPLES
+    }
+
+    fn push(&mut self, frame: &[f32], elapsed_ms: i64) -> Option<Cut> {
+        if frame.is_empty() {
+            return None;
+        }
+        let active = energy(frame) > ENERGY_THRESHOLD;
+        if matches!(self.phase, SpeechPhase::Listening) {
+            if !active {
+                // One silent frame already breaks continuity for the optional
+                // second pass. Never join audio separated by a new turn.
+                self.follows_cut = false;
+                self.buffer.extend_from_slice(frame);
+                let excess = self.buffer.len().saturating_sub(PRE_ROLL_SAMPLES);
+                self.buffer.drain(..excess);
+                return None;
+            }
+            let lead_ms = (self.buffer.len() + frame.len()) / 16;
+            self.start_ms = elapsed_ms.saturating_sub(lead_ms as i64).max(0);
+        }
+        self.buffer.extend_from_slice(frame);
+        if active {
+            self.phase = SpeechPhase::Speaking;
+            self.voiced += frame.len();
+            if self.buffer.len() >= MAX_SPEECH_SAMPLES {
+                return self.finish(true);
+            }
+        } else {
+            let quiet = frame.len() + match self.phase {
+                SpeechPhase::Gap { quiet } => quiet,
+                _ => 0,
+            };
+            self.phase = SpeechPhase::Gap { quiet };
+            if quiet >= self.pause_samples() {
+                return self.finish(false);
+            }
+        }
+        None
+    }
+
+    fn finish(&mut self, forced: bool) -> Option<Cut> {
+        let mut turn = std::mem::take(self);
+        if turn.voiced < MIN_VOICE_SAMPLES {
+            return None;
+        }
+        self.follows_cut = forced;
+        let samples = turn.buffer.len();
+        // WASAPI can stop sending packets immediately after a syllable.
+        // Pad only the ASR buffer. Audio timestamps and the second pass
+        // still use the original length.
+        if samples < 20 * FRAME_SAMPLES {
+            turn.buffer.resize(20 * FRAME_SAMPLES, 0.);
+        }
+        Some(Cut {
+            audio: turn.buffer,
+            start_ms: turn.start_ms,
+            samples,
+            forced,
+            follows_cut: turn.follows_cut,
+        })
+    }
+}
+
+struct Cut {
+    audio: Vec<f32>,
+    start_ms: i64,
+    samples: usize,
+    forced: bool,
+    follows_cut: bool,
 }
 
 struct TranscribeJob {
@@ -52,7 +138,7 @@ struct TranscribeJob {
     speaker_name: String,
     start_ms: i64,
     end_ms: i64,
-    audio: Vec<f32>,
+    cut: Cut,
 }
 
 struct LiveSession {
@@ -195,7 +281,7 @@ impl MeetingManager {
             settings.selected_channel,
             Some(system_audio_device),
             Arc::clone(&audio.dictation),
-            frame_tx,
+            capture::FrameSender::new(frame_tx, controls.clone()),
         )
         .map_err(|e| e.to_string())?;
 
@@ -218,6 +304,7 @@ impl MeetingManager {
         let your_name_clone = your_name.clone();
         let worker_stop = Arc::clone(&stop);
         let speaker_id_enabled = settings.meeting_speaker_id_enabled;
+        let refine_audio = options.refine_audio.unwrap_or(false);
         let worker = thread::Builder::new()
             .name("meeting-session".into())
             .spawn(move || {
@@ -230,6 +317,7 @@ impl MeetingManager {
                     worker_stop,
                     worker_controls,
                     speaker_id_enabled,
+                    refine_audio,
                 );
             })
             .map_err(|e| e.to_string())?;
@@ -354,6 +442,7 @@ fn run_session(
     stop: Arc<AtomicBool>,
     controls: Arc<Controls>,
     speaker_id_enabled: bool,
+    refine_audio: bool,
 ) {
     let Some(manager) = app.try_state::<Arc<MeetingManager>>() else {
         warn!("Meeting manager missing in session thread");
@@ -379,6 +468,7 @@ fn run_session(
                 transcribe_your_name,
                 job_rx,
                 transcribe_stop,
+                refine_audio,
             )
         })
         .ok();
@@ -400,10 +490,10 @@ fn run_session(
         let accept_sys = controls.accepts(false, false);
         // WASAPI can stop emitting packets completely when the caller stops talking.
         // Also finalize the previous turn immediately on pause, before skipping input.
-        if mic_vad.speaking && (!accept_mic || last_mic.elapsed() > Duration::from_millis(350)) {
+        if !accept_mic || last_mic.elapsed() > PACKET_TIMEOUT {
             flush_vad(&mut mic_vad, last_mic.duration_since(origin).as_millis() as i64, AudioSource::Microphone, "you", &your_name, speaker_id_enabled.then_some(&mut mic_tracker), &job_tx);
         }
-        if sys_vad.speaking && (!accept_sys || last_sys.elapsed() > Duration::from_millis(350)) {
+        if !accept_sys || last_sys.elapsed() > PACKET_TIMEOUT {
             flush_vad(&mut sys_vad, last_sys.duration_since(origin).as_millis() as i64, AudioSource::System, "spk_1", "Speaker", Some(&mut sys_tracker), &job_tx);
         }
         match frame_rx.recv_timeout(Duration::from_millis(50)) {
@@ -411,10 +501,15 @@ fn run_session(
                 let mic = source == AudioSource::Microphone;
                 // The producer already filtered dictation. Checking the live
                 // key here would misclassify blocks waiting in the queue.
-                if mic && frame.is_empty() {
-                    flush_vad(&mut mic_vad, last_mic.duration_since(origin).as_millis() as i64,
-                        AudioSource::Microphone, "you", &your_name,
-                        speaker_id_enabled.then_some(&mut mic_tracker), &job_tx);
+                if frame.is_empty() {
+                    if mic {
+                        flush_vad(&mut mic_vad, last_mic.duration_since(origin).as_millis() as i64,
+                            AudioSource::Microphone, "you", &your_name,
+                            speaker_id_enabled.then_some(&mut mic_tracker), &job_tx);
+                    } else {
+                        flush_vad(&mut sys_vad, last_sys.duration_since(origin).as_millis() as i64,
+                            AudioSource::System, "spk_1", "Speaker", Some(&mut sys_tracker), &job_tx);
+                    }
                     continue;
                 }
                 if !controls.accepts(mic, false) {
@@ -470,9 +565,9 @@ fn run_session(
         &job_tx,
     );
     drop(job_tx);
-    if let Some(handle) = transcribe_thread {
-        let _ = handle.join();
-    }
+    let corrections = transcribe_thread
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
 
     // Voice features live in memory for this session only.
     let _ = manager
@@ -481,7 +576,7 @@ fn run_session(
         .unwrap()
         .set_status(meeting_id, MeetingStatus::Processing);
 
-    finalize_meeting(&app, &manager, meeting_id, started_at);
+    finalize_meeting(&app, &manager, meeting_id, started_at, corrections);
 }
 
 fn transcribe_loop(
@@ -490,23 +585,24 @@ fn transcribe_loop(
     your_name: String,
     job_rx: mpsc::Receiver<TranscribeJob>,
     stop: Arc<AtomicBool>,
-) {
+    refine_audio: bool,
+) -> HashMap<i64, String> {
     let Some(manager) = app.try_state::<Arc<MeetingManager>>() else {
-        return;
+        return HashMap::new();
     };
     let Some(transcription) = app.try_state::<Arc<TranscriptionManager>>() else {
-        return;
+        return HashMap::new();
     };
+    let mut review = refine_audio.then(Review::default);
     let speakers = Arc::new(Mutex::new(HashMap::from([(
         "you".to_string(),
         your_name.clone(),
     )])));
 
     while let Ok(job) = job_rx.recv() {
-        if job.audio.len() < FRAME_SAMPLES * 8 {
-            continue;
-        }
-        match transcription.transcribe(job.audio) {
+        let saved = (refine_audio && (job.cut.follows_cut || job.cut.forced))
+            .then(|| job.cut.audio[..job.cut.samples].to_vec());
+        match transcription.transcribe(job.cut.audio) {
             Ok(text) => {
                 let text = text.trim().to_string();
                 if text.is_empty() {
@@ -567,7 +663,19 @@ fn transcribe_loop(
                 })) {
                     warn!("Meeting {meeting_id} transcript journal failed: {err}");
                 }
-                let _ = MeetingUtteranceEvent { utterance }.emit(&app);
+                let event = MeetingUtteranceEvent { utterance };
+                let _ = event.emit(&app);
+                if let Some(review) = review.as_mut() {
+                    // First publish the ordinary turn. Extra decoding is local,
+                    // never forwarded to the live flow and never saved as audio.
+                    review.observe(
+                        &event.utterance,
+                        saved.as_deref().unwrap_or_default(),
+                        job.cut.follows_cut,
+                        job.cut.forced,
+                        |clip| transcription.transcribe(clip).ok(),
+                    );
+                }
             }
             Err(err) => {
                 if stop.load(Ordering::Relaxed) {
@@ -578,16 +686,30 @@ fn transcribe_loop(
             }
         }
     }
+    review.map(Review::into_notes).unwrap_or_default()
 }
 
-fn finalize_meeting(app: &AppHandle, manager: &MeetingManager, meeting_id: i64, started_at: i64) {
-    let meeting = match manager.store.lock().unwrap().get_meeting(meeting_id) {
+fn finalize_meeting(
+    app: &AppHandle,
+    manager: &MeetingManager,
+    meeting_id: i64,
+    started_at: i64,
+    mut corrections: HashMap<i64, String>,
+) {
+    let mut meeting = match manager.store.lock().unwrap().get_meeting(meeting_id) {
         Ok(meeting) => meeting,
         Err(err) => {
             warn!("Could not load meeting {meeting_id} to finalize: {err}");
             return;
         }
     };
+    // This is a detached copy for the protocol. Never replace SQLite rows,
+    // exported utterances, journal entries or text already seen by scenarios.
+    for row in &mut meeting.utterances {
+        if let Some(text) = corrections.remove(&row.id) {
+            row.text = text;
+        }
+    }
     let notes = notes::extract(&meeting.utterances);
     let ended_at = started_at
         + meeting
@@ -636,46 +758,8 @@ fn push_vad(
     tracker: Option<&mut SpeakerTracker>,
     job_tx: &mpsc::Sender<TranscribeJob>,
 ) {
-    let voiced = energy(frame) > ENERGY_THRESHOLD;
-    if voiced {
-        if !vad.speaking {
-            vad.speaking = true;
-            vad.start_ms = elapsed_ms.saturating_sub(30);
-            vad.buffer.clear();
-        }
-        vad.hangover = HANGOVER_FRAMES;
-        vad.buffer.extend_from_slice(frame);
-        if vad.buffer.len() >= MAX_SPEECH_FRAMES * FRAME_SAMPLES {
-            emit_job(
-                vad,
-                elapsed_ms,
-                source,
-                speaker_id,
-                speaker_name,
-                tracker,
-                job_tx,
-            );
-            vad.speaking = true;
-            vad.start_ms = elapsed_ms;
-        }
-        return;
-    }
-
-    if vad.speaking {
-        if vad.hangover > 0 {
-            vad.hangover -= 1;
-            vad.buffer.extend_from_slice(frame);
-            return;
-        }
-        emit_job(
-            vad,
-            elapsed_ms,
-            source,
-            speaker_id,
-            speaker_name,
-            tracker,
-            job_tx,
-        );
+    if let Some(cut) = vad.push(frame, elapsed_ms) {
+        emit_job(cut, elapsed_ms, source, speaker_id, speaker_name, tracker, job_tx);
     }
 }
 
@@ -688,21 +772,14 @@ fn flush_vad(
     tracker: Option<&mut SpeakerTracker>,
     job_tx: &mpsc::Sender<TranscribeJob>,
 ) {
-    if vad.speaking || !vad.buffer.is_empty() {
-        emit_job(
-            vad,
-            elapsed_ms,
-            source,
-            speaker_id,
-            speaker_name,
-            tracker,
-            job_tx,
-        );
+    // Pause, mute, dictation and end of capture also clear the pre-roll.
+    if let Some(cut) = vad.finish(false) {
+        emit_job(cut, elapsed_ms, source, speaker_id, speaker_name, tracker, job_tx);
     }
 }
 
 fn emit_job(
-    vad: &mut SourceVad,
+    cut: Cut,
     elapsed_ms: i64,
     source: AudioSource,
     speaker_id: &str,
@@ -710,18 +787,12 @@ fn emit_job(
     tracker: Option<&mut SpeakerTracker>,
     job_tx: &mpsc::Sender<TranscribeJob>,
 ) {
-    if vad.buffer.len() < MIN_SPEECH_FRAMES * FRAME_SAMPLES {
-        vad.speaking = false;
-        vad.buffer.clear();
-        return;
-    }
-    let audio = std::mem::take(&mut vad.buffer);
     // `speaker_id` doubles as the seed label for this tracker's very first
     // voice ("you" for the mic, "spk_1" for system audio) when a tracker is
     // supplied; with no tracker it's just used verbatim (mic when speaker-ID
     // clustering is off).
     let (speaker_id, speaker_name) = if let Some(tracker) = tracker {
-        let id = tracker.assign(&audio, speaker_id);
+        let id = tracker.assign(&cut.audio[..cut.samples], speaker_id);
         let name = if id == "you" {
             speaker_name.to_string()
         } else {
@@ -735,12 +806,10 @@ fn emit_job(
         source,
         speaker_id,
         speaker_name,
-        start_ms: vad.start_ms,
+        start_ms: cut.start_ms,
         end_ms: elapsed_ms,
-        audio,
+        cut,
     };
-    vad.speaking = false;
-    vad.hangover = 0;
     let _ = job_tx.send(job);
 }
 
@@ -756,4 +825,121 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod speech_tests {
+    use super::*;
+
+    fn frames(vad: &mut SourceVad, tx: &mpsc::Sender<TranscribeJob>, at: &mut i64, count: usize, amplitude: f32) {
+        for _ in 0..count {
+            *at += 30;
+            push_vad(vad, &[amplitude; FRAME_SAMPLES], *at, AudioSource::System, "s", "Test", None, tx);
+        }
+    }
+
+    fn close(vad: &mut SourceVad, tx: &mpsc::Sender<TranscribeJob>, at: i64) {
+        flush_vad(vad, at, AudioSource::System, "s", "Test", None, tx);
+    }
+
+    #[test]
+    fn short_spoken_term_survives_an_abrupt_loopback_stop_once() {
+        let (tx, rx) = mpsc::channel();
+        let mut vad = SourceVad::new();
+        let mut at = 0;
+        frames(&mut vad, &tx, &mut at, 6, 0.4);
+        close(&mut vad, &tx, at);
+        close(&mut vad, &tx, at);
+        let job = rx.try_recv().expect("keep a 180 ms term when loopback goes idle");
+        assert_eq!((job.start_ms, job.end_ms), (0, 180));
+        assert_eq!(job.cut.audio.iter().filter(|&&x|x == 0.4).count(), 6 * FRAME_SAMPLES);
+        assert!(job.cut.audio.len() >= 8 * FRAME_SAMPLES);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_click_does_not_make_a_turn() {
+        let (tx, rx) = mpsc::channel();
+        let mut vad = SourceVad::new();
+        let mut at = 0;
+        frames(&mut vad, &tx, &mut at, 1, 0.4);
+        frames(&mut vad, &tx, &mut at, 18, 0.0);
+        close(&mut vad, &tx, at);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn long_speech_closes_at_a_short_natural_gap() {
+        let (tx, rx) = mpsc::channel();
+        let mut vad = SourceVad::new();
+        let mut at = 0;
+        frames(&mut vad, &tx, &mut at, 100, 0.3);
+        frames(&mut vad, &tx, &mut at, 5, 0.0);
+        let job = rx.try_recv().expect("ready after a 150 ms pause");
+        assert_eq!(job.end_ms, at);
+        assert_eq!(job.cut.audio.iter().filter(|&&x| x==0.3).count(),100*FRAME_SAMPLES);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn soft_onset_is_kept_but_never_crosses_a_dictation_boundary() {
+        let (tx, rx) = mpsc::channel();
+        let mut vad = SourceVad::new();
+        let mut at = 0;
+        frames(&mut vad, &tx, &mut at, 3, 0.007);
+        close(&mut vad, &tx, at);
+        frames(&mut vad, &tx, &mut at, 2, 0.005);
+        frames(&mut vad, &tx, &mut at, 24, 0.3);
+        frames(&mut vad, &tx, &mut at, 4, 0.0);
+        frames(&mut vad, &tx, &mut at, 9, 0.3);
+        close(&mut vad, &tx, at);
+        let job = rx.try_recv().unwrap();
+        assert_eq!(job.start_ms, 90);
+        assert_eq!(job.cut.audio.iter().filter(|&&x| x==0.005).count(),2*FRAME_SAMPLES);
+        assert!(!job.cut.audio.contains(&0.007));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn nearby_breath_prevents_a_midterm_cut_at_six_seconds() {
+        let (tx, rx) = mpsc::channel();
+        let mut vad = SourceVad::new();
+        let mut at = 0;
+        frames(&mut vad, &tx, &mut at, 97, 0.3);
+        frames(&mut vad, &tx, &mut at, 5, 0.);
+        frames(&mut vad, &tx, &mut at, 124, 0.3);
+        close(&mut vad, &tx, at);
+        let jobs:Vec<_> = rx.try_iter().collect();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0].end_ms, 3060);
+        assert!(!jobs.iter().any(|j| j.cut.forced || j.cut.follows_cut));
+    }
+
+    #[test]
+    fn pause_resets_second_pass_at_an_exact_cut() {
+        let (tx, rx) = mpsc::channel();
+        let mut vad = SourceVad::new();
+        let mut at = 0;
+        frames(&mut vad, &tx, &mut at, 200, 0.3);
+        close(&mut vad, &tx, at);
+        frames(&mut vad, &tx, &mut at, 8, 0.25);
+        close(&mut vad, &tx, at);
+        let jobs:Vec<_> = rx.try_iter().collect();
+        assert!(jobs[0].cut.forced);
+        assert!(!jobs[1].cut.follows_cut);
+    }
+
+    #[test]
+    fn forced_cut_preserves_the_tail_without_duplication() {
+        let (tx, rx) = mpsc::channel();
+        let mut vad = SourceVad::new();
+        let mut at = 0;
+        frames(&mut vad, &tx, &mut at, 206, 0.3);
+        close(&mut vad, &tx, at);
+        let jobs:Vec<_> = rx.try_iter().collect();
+        assert_eq!(jobs.len(),2);
+        assert_eq!(jobs[1].start_ms,jobs[0].end_ms);
+        assert_eq!(jobs[1].end_ms,at);
+        assert_eq!(jobs.iter().flat_map(|j| j.cut.audio.iter()).filter(|&&x|x==0.3).count(),206*FRAME_SAMPLES);
+    }
 }

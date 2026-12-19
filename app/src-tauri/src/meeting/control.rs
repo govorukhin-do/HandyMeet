@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// Shared between Handy's dictation and the meeting microphone sink. The low
@@ -36,16 +36,47 @@ impl Drop for MicReservation {
 
 /// One atomic snapshot prevents an intermediate unmute between control changes.
 #[derive(Default)]
-pub struct Controls(AtomicU8);
+pub struct Controls(AtomicU64);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CaptureAction {
+    Audio,
+    Boundary,
+    Discard,
+}
 
 impl Controls {
+    // Each half is a generation counter. Its low bit is the current flag.
+    // A very short pause can start and end before the next audio callback.
+    pub(crate) fn capture_action(&self, mic: bool, last: &AtomicU64) -> CaptureAction {
+        let mask = if mic { u64::MAX } else { u32::MAX as u64 };
+        let stamp = self.0.load(Ordering::Acquire) & mask;
+        if last.swap(stamp, Ordering::AcqRel) != stamp {
+            CaptureAction::Boundary
+        } else if stamp & ((1_u64 << 32) | 1) != 0 {
+            CaptureAction::Discard
+        } else {
+            CaptureAction::Audio
+        }
+    }
+
     pub fn set(&self, paused: bool, muted: bool) {
-        self.0.store(paused as u8 | ((muted as u8) << 1), Ordering::Release);
+        let advance = |n: u32, flag: bool| n.wrapping_add((n & 1) ^ u32::from(flag));
+        let mut old = self.0.load(Ordering::Acquire);
+        loop {
+            let pause_epoch = advance(old as u32, paused);
+            let mute_epoch = advance((old >> 32) as u32, muted);
+            let next = u64::from(pause_epoch) | (u64::from(mute_epoch) << 32);
+            match self.0.compare_exchange_weak(old, next, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => break,
+                Err(actual) => old = actual,
+            }
+        }
     }
 
     pub fn snapshot(&self) -> (bool, bool) {
         let bits = self.0.load(Ordering::Acquire);
-        (bits & 1 != 0, bits & 2 != 0)
+        (bits & 1 != 0, (bits >> 32) & 1 != 0)
     }
 
     pub fn accepts(&self, microphone: bool, dictating: bool) -> bool {
@@ -85,6 +116,27 @@ mod tests {
         drop(stopping);
         assert!(!DictationGate::reserved(gate.snapshot()));
         assert_ne!(gate.snapshot(), before);
+    }
+
+    #[test]
+    fn transitions_discard_mixed_input_even_when_an_entire_pause_fits_between_callbacks() {
+        use CaptureAction::*;
+        let mic=AtomicU64::new(0);
+        let sys=AtomicU64::new(0);
+        let controls=Controls::default();
+        controls.set(true,false);
+        controls.set(false,false);
+        assert_eq!(controls.capture_action(false,&sys),Boundary);
+        assert_eq!(controls.capture_action(true,&mic),Boundary);
+        assert_eq!(controls.capture_action(false,&sys),Audio);
+        assert_eq!(controls.capture_action(true,&mic),Audio);
+        controls.set(false,true);
+        assert_eq!(controls.capture_action(false,&sys),Audio);
+        assert_eq!(controls.capture_action(true,&mic),Boundary);
+        assert_eq!(controls.capture_action(true,&mic),Discard);
+        controls.set(false,false);
+        assert_eq!(controls.capture_action(true,&mic),Boundary);
+        assert_eq!(controls.capture_action(true,&mic),Audio);
     }
 
     #[test]

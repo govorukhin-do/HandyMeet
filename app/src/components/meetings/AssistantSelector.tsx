@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useId } from "react";
+import { useEffect, useId, useReducer, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Check,
@@ -6,116 +6,133 @@ import {
   HardDrive,
   ChevronDown,
   LoaderCircle,
+  Workflow,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { flow } from "../../flows";
+import { flow, useFlows } from "../../flows";
 import { usePending } from "../../flows/usePending";
+import {
+  modes,
+  meetingMode,
+  rememberMode,
+  defaultMode,
+  preferenceKey,
+  pickerTransition,
+  type RecognitionMode,
+  type PickerState,
+} from "../../flows/recognition";
 import "./mode-picker.css";
 
-const key = "handymeet.assistant";
-export function readCodexPreference() {
-  return localStorage.getItem(key) !== "local";
-}
-
-type Props = { meetingId?: number };
-export function AssistantSelector({ meetingId }: Props) {
+const icons = { hybrid: Workflow, cloud: Cloud, local: HardDrive };
+export function AssistantSelector({ meetingId }: { meetingId?: number }) {
   return <Picker key={meetingId ?? "default"} meetingId={meetingId} />;
 }
-
-function Picker({ meetingId }: Props) {
+function Picker({ meetingId }: { meetingId?: number }) {
+  const { familiar = [] } = useFlows();
   const ru = useTranslation().i18n.language.startsWith("ru");
-  const live = meetingId !== undefined;
+  const labels = ru
+    ? { hybrid: "Гибридный", cloud: "Облачный", local: "Полностью локальный" }
+    : { hybrid: "Hybrid", cloud: "Cloud", local: "Fully local" };
+  const routes = ru
+    ? {
+        hybrid: "Поиск локально → объясняет Terra",
+        cloud: "Поиск и объяснения → Terra",
+        local: "Поиск локально → объясняет Gemma",
+      }
+    : {
+        hybrid: "Local detection → Terra explains",
+        cloud: "Terra finds and explains terms",
+        local: "Local detection → Gemma explains",
+      };
   const id = useId();
-  const [cloud, setCloud] = useState<boolean | null>(() =>
-    live ? null : readCodexPreference(),
-  );
-  const [busy, setBusy] = useState(live);
-  const [error, setError] = useState("");
-  const [open, setOpen] = useState(false);
-  const [confirm, setConfirm] = useState(false);
-  const [retry, setRetry] = useState(0);
+  const initial: PickerState =
+    meetingId === undefined
+      ? { tag: "closed", mode: defaultMode() }
+      : { tag: "loading", mode: null };
+  const [s, send] = useReducer(pickerTransition, initial);
   const toggle = useRef<HTMLButtonElement>(null);
   const group = useRef<HTMLDivElement>(null);
+  const busy = s.tag === "loading" || s.tag === "saving";
   const loading = usePending(busy);
+  const open = s.tag === "open" || s.tag === "confirm" || s.tag === "saving";
   useEffect(() => {
-    if (meetingId === undefined) return;
+    if (s.tag !== "loading" || meetingId === undefined) return;
     let active = true;
-    invoke<boolean>("meeting_get_assistant", { meetingId })
-      .then((value) => {
-        if (active) setCloud(value);
+    void invoke<boolean>("meeting_get_assistant", { meetingId })
+      .then((cloud) => {
+        if (active)
+          send({
+            type: "ready",
+            mode: !cloud
+              ? "local"
+              : meetingMode(meetingId) === "cloud"
+                ? "cloud"
+                : "hybrid",
+          });
       })
       .catch((e) => {
-        if (active) setError(String(e));
-      })
-      .finally(() => {
-        if (active) setBusy(false);
+        if (active) send({ type: "failure", message: String(e) });
       });
     return () => {
       active = false;
     };
-  }, [meetingId, retry]);
-
+  }, [meetingId, s.tag]);
   useEffect(() => {
     if (open) group.current?.scrollIntoView?.({ block: "nearest" });
-  }, [open, confirm]);
+  }, [open]);
   function close() {
-    setOpen(false);
-    setConfirm(false);
+    send({ type: "close" });
     toggle.current?.focus({ preventScroll: true });
   }
-  async function select(next: boolean) {
-    if (busy) return;
-    if (next === cloud) {
-      close();
-      return;
-    }
-    if (live && next && !confirm) {
-      setConfirm(true);
-      return;
-    }
-    setError("");
-    setBusy(true);
+  async function commit(next: RecognitionMode) {
     try {
-      if (meetingId === undefined) {
-        localStorage.setItem(key, next ? "subscription" : "local");
-        setCloud(next);
-      } else {
-        const value = await flow.switchAssistant(meetingId, () =>
-          invoke<boolean>("meeting_set_assistant", {
-            meetingId,
-            useCodex: next,
-          }),
+      if (meetingId === undefined) localStorage.setItem(preferenceKey, next);
+      else
+        await flow.switchAssistant(
+          meetingId,
+          async () => {
+            const result = await invoke<boolean>("meeting_set_assistant", {
+              meetingId,
+              useCodex: next !== "local",
+            });
+            if (result !== (next !== "local"))
+              throw Error(
+                ru ? "Не удалось сменить режим" : "Could not switch modes",
+              );
+            rememberMode(meetingId, next);
+            if (next !== "cloud")
+              void invoke("detect_terms", { text: "" }).catch(flow.report);
+            return result;
+          },
+          next,
         );
-        setCloud(value);
-      }
-      close();
+      send({ type: "ready", mode: next });
+      toggle.current?.focus({ preventScroll: true });
     } catch (e) {
-      setError(String(e));
-      setConfirm(false);
-    } finally {
-      setBusy(false);
+      send({ type: "failure", message: String(e) });
     }
   }
-
-  const Icon = cloud === false ? HardDrive : Cloud;
+  function choose(mode: RecognitionMode) {
+    const e = { type: "choose", mode } as const;
+    const next = pickerTransition(s, e);
+    send(e);
+    if (next.tag === "saving") void commit(mode);
+    if (next.tag === "closed") toggle.current?.focus({ preventScroll: true });
+  }
+  const Icon = icons[s.mode ?? "local"];
   return (
     <div
       className="hm-assistant"
       ref={group}
-      onKeyDown={(event) => {
-        if (open && event.key === "Escape") {
-          event.stopPropagation();
+      onKeyDown={(e) => {
+        if (open && e.key === "Escape") {
+          e.stopPropagation();
           close();
         }
       }}
-      onBlur={(event) => {
-        if (
-          event.relatedTarget &&
-          !group.current?.contains(event.relatedTarget)
-        ) {
-          setOpen(false);
-          setConfirm(false);
-        }
+      onBlur={(e) => {
+        if (e.relatedTarget && !group.current?.contains(e.relatedTarget))
+          send({ type: "close" });
       }}
     >
       <button
@@ -125,15 +142,11 @@ function Picker({ meetingId }: Props) {
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         aria-busy={busy}
+        disabled={busy}
         onClick={() => {
-          if (cloud === null) {
-            if (!busy) {
-              setBusy(true);
-              setError("");
-              setRetry((n) => n + 1);
-            }
-          } else if (open) close();
-          else setOpen(true);
+          if (!s.mode) send({ type: "retry" });
+          else if (open) close();
+          else send({ type: "open" });
         }}
       >
         {loading ? (
@@ -145,49 +158,50 @@ function Picker({ meetingId }: Props) {
         ) : (
           <Icon size={19} aria-hidden />
         )}
-        <span>{ru ? "Помощник" : "Assistant"}</span>
+        <span>{ru ? "Термины" : "Terms"}</span>
         <strong>
-          {cloud === null
-            ? error
+          {s.mode
+            ? labels[s.mode]
+            : s.tag === "error"
               ? ru
                 ? "Повторить"
                 : "Retry"
-              : "…"
-            : cloud
-              ? ru
-                ? "Codex Sol · подписка"
-                : "Codex Sol · plan"
-              : ru
-                ? "Gemma · локально"
-                : "Gemma · local"}
+              : "…"}
         </strong>
         <ChevronDown size={18} aria-hidden />
       </button>
       {open && (
         <div id={id} className="hm-assistant-options">
-          {confirm ? (
+          {s.tag === "confirm" ? (
             <>
               <strong>
-                {ru ? "Перейти на Codex Sol?" : "Switch to Codex Sol?"}
+                {ru
+                  ? "Разрешить обработку в Codex?"
+                  : "Allow processing in Codex?"}
               </strong>
               <p>
+                {s.next === "cloud"
+                  ? ru
+                    ? "Для подсказок Terra получит текст реплик."
+                    : "Terra receives transcript text for hints."
+                  : ru
+                    ? "Для подсказок Terra получит названия терминов."
+                    : "Terra receives terms for hints."}{" "}
                 {ru
-                  ? "Codex получит новые реплики для подсказок и текст всей встречи для итогов, включая сказанное до переключения. Расходуется лимит ChatGPT."
-                  : "Codex will receive new turns for hints and the entire transcript for notes, including earlier speech. This uses your ChatGPT allowance."}
+                  ? "Для итогов Sol получит текст встречи, включая реплики до переключения. Расходуется лимит ChatGPT."
+                  : "Sol receives meeting text for notes, including earlier speech. Uses your ChatGPT plan."}
               </p>
               <div className="hm-assistant-actions">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setConfirm(false)}
-                >
+                <button type="button" onClick={() => send({ type: "cancel" })}>
                   {ru ? "Отмена" : "Cancel"}
                 </button>
                 <button
                   type="button"
                   className="hm-assistant-confirm"
-                  disabled={busy}
-                  onClick={() => select(true)}
+                  onClick={() => {
+                    send({ type: "approve" });
+                    void commit(s.next);
+                  }}
                 >
                   {ru ? "Разрешить и перейти" : "Allow and switch"}
                 </button>
@@ -196,59 +210,69 @@ function Picker({ meetingId }: Props) {
           ) : (
             <>
               <strong>
-                {live
+                {meetingId === undefined
                   ? ru
-                    ? "Помощник этой встречи"
-                    : "This meeting’s assistant"
+                    ? "Режим по умолчанию"
+                    : "Default mode"
                   : ru
-                    ? "Помощник по умолчанию"
-                    : "Default assistant"}
+                    ? "До конца встречи"
+                    : "For this meeting"}
               </strong>
-              {[true, false].map((next) => {
-                const OptionIcon = next ? Cloud : HardDrive;
+              {modes.map((mode) => {
+                const I = icons[mode];
                 return (
                   <button
                     type="button"
-                    key={String(next)}
-                    data-assistant={next ? "codex" : "local"}
+                    key={mode}
+                    data-assistant={mode}
                     disabled={busy}
-                    aria-pressed={next === cloud}
-                    onClick={() => select(next)}
+                    aria-pressed={mode === s.mode}
+                    onClick={() => choose(mode)}
                   >
-                    <OptionIcon size={21} aria-hidden />
-                    {next ? "Codex Sol" : "Gemma"}
-                    <small>
-                      {next
-                        ? ru
-                          ? "Подписка"
-                          : "Subscription"
-                        : ru
-                          ? "На компьютере"
-                          : "On device"}
-                    </small>
+                    <I size={20} aria-hidden />
+                    <span className="hm-assistant-route">
+                      {labels[mode]}
+                      <small>{routes[mode]}</small>
+                    </span>
                     <span className="hm-choice-dot" aria-hidden>
-                      {next === cloud && <Check size={14} strokeWidth={3} />}
+                      {mode === s.mode && <Check size={14} strokeWidth={3} />}
                     </span>
                   </button>
                 );
               })}
               <p>
                 {ru
-                  ? "Codex получает текст и расходует лимит ChatGPT. Gemma обрабатывает текст на компьютере."
-                  : "Codex receives text and uses your ChatGPT allowance. Gemma processes text locally."}
+                  ? "Речь всегда распознаётся на компьютере. Итоги — Sol в облаке или Gemma локально."
+                  : "Speech stays on device. Notes use Sol in the cloud or Gemma locally."}
               </p>
-              {live && (
-                <p>
-                  {ru
-                    ? "Выбор действует до конца встречи. Уже отправленные запросы могут завершиться."
-                    : "This choice lasts until the meeting ends. Submitted requests may still finish."}
-                </p>
+              {familiar.length > 0 && (
+                <details className="hm-familiar">
+                  <summary>
+                    {ru ? "Уже знаю" : "Familiar terms"} · {familiar.length}
+                  </summary>
+                  {familiar.map((term) => (
+                    <button
+                      key={term}
+                      type="button"
+                      title={ru ? "Вернуть подсказки" : "Restore hints"}
+                      onClick={() => {
+                        try {
+                          flow.forgetKnown(term);
+                        } catch (e) {
+                          send({ type: "failure", message: String(e) });
+                        }
+                      }}
+                    >
+                      {term} ×
+                    </button>
+                  ))}
+                </details>
               )}
             </>
           )}
         </div>
       )}
-      {error && <p role="alert">{error}</p>}
+      {s.tag === "error" && <p role="alert">{s.message}</p>}
     </div>
   );
 }

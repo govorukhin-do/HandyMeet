@@ -114,11 +114,58 @@ test("Сценарии открываются списком, редактор �
       );
     }
     await click("Подсказки");
-    await click("Коротко");
-    assert.equal(flow.getSnapshot().hintStyle, "short");
-    assert.doesNotMatch(document.body.textContent, /Только собеседники/);
-    await click("С примером");
-    assert.equal(flow.getSnapshot().hintStyle, "example");
+    assert.doesNotMatch(
+      document.body.textContent,
+      /Только собеседники|С примером|Формат подсказок/,
+    );
+    const openExamples = async () => {
+      const toggle = document.querySelector(".hm-examples summary");
+      assert.equal(toggle?.textContent.trim(), "Примеры по запросу");
+      await act(async () => toggle.click());
+    };
+    await openExamples();
+    const context = () => document.querySelector(".hm-examples textarea");
+    const route = () => document.querySelector(".hm-examples select");
+    assert.equal(context().maxLength, 1500);
+    assert.equal(route().value, "");
+    const copies = flow.getSnapshot().scenarios.slice(2);
+    assert.deepEqual(
+      Array.from(route().options, (o) => o.value),
+      ["", ...copies.map((s) => s.id)],
+    );
+    const project = "Разрабатываем приложение для учёта заказов";
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        "value",
+      ).set.call(context(), project);
+      context().dispatchEvent(new window.Event("input", { bubbles: true }));
+      route().value = copies[0].id;
+      route().dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    assert.ok(!flow.getSnapshot().exampleContext);
+    window.confirm = () => false;
+    await click("Назад");
+    assert.equal(context().value, project);
+    await click(ru.save);
+    assert.equal(flow.getSnapshot().exampleContext, project);
+    assert.equal(flow.getSnapshot().exampleScenarioId, copies[0].id);
+    await click("Назад");
+    await click("Подсказки");
+    await openExamples();
+    assert.equal(context().value, project);
+    assert.equal(route().value, copies[0].id);
+    await act(async () => flow.remove(copies[0].id));
+    assert.equal(route().value, copies[0].id);
+    assert.match(document.body.textContent, /Сценарий удалён/);
+    assert.ok(route().selectedOptions[0].disabled);
+    await click("Сбросить");
+    assert.equal(context().value, "");
+    assert.equal(route().value, "");
+    assert.equal(flow.getSnapshot().exampleContext, project);
+    await click(ru.save);
+    assert.ok(!flow.getSnapshot().exampleContext);
+    assert.ok(!flow.getSnapshot().exampleScenarioId);
     await click("Словарь");
     assert.ok(document.querySelector("textarea"));
     await click("Назад");

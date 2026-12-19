@@ -12,7 +12,7 @@ const NEW_SPEAKER_THRESHOLD_HEURISTIC: f32 = 0.62;
 ///
 /// CAM++ needs a couple of seconds before its embedding describes the *voice* rather than the
 /// words being said; below that, two clips of one person can sit further apart than two clips of
-/// different people. The VAD emits from 600ms, so without this gate a two-word interjection
+/// different people. The VAD keeps short terms, so without this gate a two-word interjection
 /// founds a speaker of its own — measured on a real 9-minute recording of one person, that alone
 /// produced four spurious speakers, each holding three or four seconds of audio.
 ///

@@ -1,12 +1,35 @@
-use super::control::DictationGate;
+use super::control::{CaptureAction, Controls, DictationGate};
 use super::types::AudioSource;
 use anyhow::{anyhow, Result};
 use handy_recorder::{AudioChunk, Channels, InputDevice, Recorder, RecorderConfig, Sink};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc::Sender, Arc};
 use std::thread::JoinHandle;
 
-pub type FrameSender = Sender<(AudioSource, Vec<f32>)>;
+// Classify pause and mute at capture time. A queued frame from a paused
+// period must stay private even if the session worker has already resumed.
+#[derive(Clone)]
+pub struct FrameSender {
+    output: Sender<(AudioSource, Vec<f32>)>,
+    controls: Arc<Controls>,
+    generations: Arc<[AtomicU64; 2]>,
+}
+
+impl FrameSender {
+    pub fn new(output: Sender<(AudioSource, Vec<f32>)>, controls: Arc<Controls>) -> Self {
+        Self { output, controls, generations: Arc::default() }
+    }
+
+    fn send(&self, source: AudioSource, audio: &[f32]) {
+        let mic = source == AudioSource::Microphone;
+        let frame = match self.controls.capture_action(mic, &self.generations[mic as usize]) {
+            CaptureAction::Audio => audio.to_vec(),
+            CaptureAction::Boundary => Vec::new(),
+            CaptureAction::Discard => return,
+        };
+        let _ = self.output.send((source, frame));
+    }
+}
 
 struct SourceSink {
     source: AudioSource,
@@ -31,12 +54,12 @@ impl Sink for SourceSink {
                 self.previous = current;
                 // A block straddling a press or release may contain private
                 // speech. Queue only a turn boundary, never the mixed samples.
-                let _ = self.tx.send((self.source, Vec::new()));
+                self.tx.send(self.source, &[]);
                 return;
             }
             if DictationGate::reserved(current) { return; }
         }
-        let _ = self.tx.send((self.source, chunk.samples[..chunk.valid_frames].to_vec()));
+        self.tx.send(self.source, &chunk.samples[..chunk.valid_frames]);
     }
 }
 
@@ -260,7 +283,7 @@ mod windows_loopback {
             audio.Start()?;
             if let Some(startup) = ready.take() { let _ = startup.send(Ok(())); }
             info!("WASAPI connected ({channels} channels, {layout:?})");
-            let emit = |frame: &[f32]| { let _ = tx.send((AudioSource::System,frame.to_vec())); };
+            let emit = |frame: &[f32]| tx.send(AudioSource::System, frame);
             let result = (|| -> Result<()> {
                 let mut last_check = Instant::now();
                 while !stop.load(Ordering::Acquire) {
@@ -364,6 +387,7 @@ mod tests {
     #[test]
     fn delayed_queue_keeps_system_audio_but_excludes_dictation_and_its_tail() {
         let (tx, rx) = std::sync::mpsc::channel();
+        let tx = FrameSender::new(tx, Arc::default());
         let gate = Arc::new(DictationGate::default());
         let mut mic = SourceSink::new(AudioSource::Microphone, tx.clone(), gate.clone());
         let mut system = SourceSink::new(AudioSource::System, tx, gate.clone());
@@ -391,6 +415,29 @@ mod tests {
             (AudioSource::System, 3.),
             (AudioSource::Microphone, 6.),
         ]);
+    }
+    #[test]
+    fn a_delayed_consumer_never_receives_muted_or_paused_samples() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let controls = Arc::new(Controls::default());
+        let tx = FrameSender::new(tx, controls.clone());
+        let send = |sample| {
+            tx.send(AudioSource::Microphone, &[sample]);
+            tx.send(AudioSource::System, &[sample]);
+        };
+        send(1.);
+        controls.set(false, true);
+        send(2.);
+        send(3.);
+        controls.set(true, false);
+        send(4.);
+        send(5.);
+        controls.set(false, false);
+        send(6.);
+        send(7.);
+        let kept: Vec<_> = rx.try_iter().filter_map(|(s, f)| f.first().map(|v| (s, *v))).collect();
+        use AudioSource::{Microphone as M, System as S};
+        assert_eq!(kept, vec![(M, 1.), (S, 1.), (S, 2.), (S, 3.), (M, 7.), (S, 7.)]);
     }
     #[test]
     fn follows_default_device_or_recovers_without_restarting_the_meeting() {

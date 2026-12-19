@@ -45,4 +45,25 @@ test("SLA, две ветки, общая карточка и повтор без
   assert.equal(cards()[1].replay, true);
   assert.match(cards()[1].text, /^Повтор/);
   assert.notEqual(calls[2].runId, calls.at(-1).runId);
+
+  // Explicit project example, without activating the demo for each utterance.
+  flow.setActive(["terms"]);
+  flow.setDictionary("sla = SLA | Соглашение об уровне сервиса.");
+  flow.setExampleOptions("Поддержка книжного магазина",scenario.id);
+  const before = calls.length;
+  await flow.receive({...line, id: 3, text:"Внутренний вопрос. Что такое SLA?"});
+  const card = cards().at(-1);
+  assert.equal(card.scenarioId,"terms");
+  assert.equal(calls.length,before);
+  const explanation=await flow.explainMore(card,"SLA",new AbortController().signal);
+  assert.equal(calls.length,before+3);
+  for(const body of calls.slice(before)){
+    assert.equal(body.trigger,"term_example");
+    assert.equal(body.context,"Поддержка книжного магазина");
+    assert.equal(body.term,"SLA");
+    assert.doesNotMatch(JSON.stringify(body),/Внутренний|Гость|speaker|meetingId/);
+  }
+  assert.match(explanation,/Поддержка книжного магазина.*15 минут/s);
+  assert.doesNotMatch(explanation,/undefined/);
+  assert.deepEqual(flow.getSnapshot().activeIds,["terms"]);
 });

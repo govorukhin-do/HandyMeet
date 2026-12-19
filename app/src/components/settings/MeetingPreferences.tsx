@@ -7,6 +7,7 @@ import { commands, type Result } from "@/bindings";
 import { SettingContainer } from "../ui/SettingContainer";
 import { Switch } from "../ui/Switch";
 import { Input } from "../ui/Input";
+import { refineKey } from "../../flows/recognition";
 import { Dropdown } from "../ui/Dropdown";
 
 function unwrap<T>(value: Result<T, string>) {
@@ -232,10 +233,35 @@ function MeetingShortcuts() {
 }
 
 export function MeetingPreferences() {
+  const ru = useTranslation().i18n.language.startsWith("ru");
+  const [refine, setRefine] = useState(
+    () => localStorage.getItem(refineKey) === "true",
+  );
+  const title = ru
+    ? "Уточнять слова для итогов встречи"
+    : "Refine split words for meeting notes";
   return (
     <>
       <MyName />
       <MeetingShortcuts />
+      <SettingContainer
+        grouped
+        title={title}
+        description={
+          ru
+            ? "Повторно проверять обрывы слов в длинных репликах на компьютере."
+            : "Recheck split words in long turns on this device."
+        }
+      >
+        <Switch
+          ariaLabel={title}
+          checked={refine}
+          onChange={(value) => {
+            localStorage.setItem(refineKey, String(value));
+            setRefine(value);
+          }}
+        />
+      </SettingContainer>
     </>
   );
 }

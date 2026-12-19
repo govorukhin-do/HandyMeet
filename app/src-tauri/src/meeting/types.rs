@@ -93,6 +93,8 @@ pub struct MeetingStateEvent {
 pub struct MeetingStartOptions {
     #[serde(default)]
     pub use_codex: bool,
+    #[serde(default)]
+    pub refine_audio: Option<bool>,
     pub title: Option<String>,
     pub your_name: Option<String>,
     pub system_audio_device: Option<String>,

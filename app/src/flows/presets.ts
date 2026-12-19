@@ -117,6 +117,15 @@ export function upgradePresets(config: Config): Config {
     activeIds,
     dictionary: upgradeDictionary(config.dictionary, config.dictionaryVersion),
     dictionaryVersion,
-    hintStyle: config.hintStyle === "short" ? "short" : "example",
+    familiar: config.familiar,
+    hintStyle: "short",
+    exampleContext:
+      typeof config.exampleContext === "string"
+        ? config.exampleContext.slice(0, 1500)
+        : "",
+    exampleScenarioId:
+      typeof config.exampleScenarioId === "string"
+        ? config.exampleScenarioId
+        : "",
   };
 }
