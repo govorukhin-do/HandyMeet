@@ -48,7 +48,12 @@ import { useGrowOverlay } from "./useGrowOverlay";
 import { useOverlaySetting } from "./HintOverlay";
 import { ModePicker } from "./ModePicker";
 import { AssistantSelector } from "./AssistantSelector";
-import { defaultMode, refineKey, rememberMode } from "../../flows/recognition";
+import {
+  defaultMode,
+  refineKey,
+  rememberMode,
+  summaryMode,
+} from "../../flows/recognition";
 import { meetingSummaryFocus } from "../../flows/types";
 import { SummaryFocus } from "./SummaryFocus";
 import { NotesView } from "./NotesView";
@@ -371,6 +376,8 @@ export function MeetingsView({
           your_name: null,
           system_audio_device: null,
           use_codex: mode !== "local",
+          automatic_codex: mode === "cloud",
+          summary_mode: summaryMode(),
           refine_audio: localStorage.getItem(refineKey) === "true",
         }),
       );

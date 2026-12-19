@@ -48,7 +48,7 @@ pub fn rename_meeting_speaker(
 #[specta::specta]
 pub fn delete_meeting(app: AppHandle, id: i64) -> Result<(), String> {
     meeting_manager(&app)?.delete_meeting(id)?;
-    crate::provider::select(id, false);
+    crate::provider::configure(id, false, false);
     crate::flow::delete(&app, id)
 }
 
@@ -94,8 +94,9 @@ pub fn meeting_set_assistant(
     app: AppHandle,
     meeting_id: i64,
     use_codex: bool,
+    automatic_codex: Option<bool>,
 ) -> Result<bool, String> {
-    meeting_manager(&app)?.assistant(meeting_id, Some(use_codex))
+    meeting_manager(&app)?.assistant(meeting_id, Some((use_codex,automatic_codex.unwrap_or(false))))
 }
 
 #[tauri::command]
@@ -208,6 +209,51 @@ pub fn set_meeting_speaker_id_enabled(app: AppHandle, enabled: bool) -> Result<(
 pub fn is_meeting_speaker_id_model_ready(app: AppHandle) -> Result<bool, String> {
     let _ = app;
     Ok(false)
+}
+
+/// The key is read in Rust only. Consent is scoped to this live session.
+#[tauri::command]
+#[specta::specta]
+pub fn meeting_audio_permission(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    meeting_id: i64,
+    enabled: Option<bool>,
+) -> Result<Option<bool>, String> {
+    if window.label() != "meeting_panel" {return Err("Откройте окно встречи".into());}
+    let Some(state)=meeting_manager(&app)?.recheck(meeting_id) else {return Ok(None)};
+    if crate::meeting::refine_audio::audio_key().is_none() || !crate::provider::cloud_enabled(meeting_id,false){return Ok(None)}
+    if let Some(value)=enabled {state.set_upload(value);}
+    Ok(Some(state.upload_enabled()))
+}
+
+/// The webview can select an existing utterance, never a file, model or arbitrary PCM.
+#[tauri::command]
+#[specta::specta]
+pub async fn meeting_recheck_audio(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    meeting_id: i64,
+    utterance_id: i64,
+    manual: Option<bool>,
+    context: Option<String>,
+) -> Result<String, String> {
+    if window.label() != "meeting_panel" {
+        return Err("Откройте окно встречи".into());
+    }
+    let Some(recheck) = meeting_manager(&app)?.recheck(meeting_id) else {
+        return Ok(String::new());
+    };
+    if manual==Some(true) {
+        if let Some(text)=recheck.remote_reading(meeting_id,utterance_id,true,context.as_deref().unwrap_or("")).await {
+            return Ok(text);
+        }
+    }
+    let path = crate::portable::app_data_dir(&app)
+        .map_err(|e| e.to_string())?
+        .join("models")
+        .join("ggml-small.bin");
+    Ok(recheck.recognize(meeting_id, utterance_id, path).await)
 }
 
 fn meeting_manager(app: &AppHandle) -> Result<Arc<MeetingManager>, String> {

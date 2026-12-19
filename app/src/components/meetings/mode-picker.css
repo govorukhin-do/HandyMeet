@@ -332,3 +332,23 @@
   overflow-wrap: anywhere;
   max-width: 100%;
 }
+
+.hm-summary-route {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 4px 10px;
+  font-size: 15px;
+}
+.hm-summary-route select {
+  color: var(--color-text);
+  background: var(--color-wash);
+  padding: 8px;
+  border-radius: 8px;
+  min-height: 38px;
+}
+.hm-summary-route option {
+  background: var(--color-background);
+}

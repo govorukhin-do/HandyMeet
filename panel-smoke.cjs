@@ -80,7 +80,7 @@ const state = (globalThis.sim = {
       export const commands={
         listMeetings:async()=>ok([{id:7,status:'done',title:'Архивный пример',started_at:2000,ended_at:6000,utterance_count:1}]),getMeeting:async id=>ok({id,title:'Архивный пример',status:'done',speakers:[],utterances:[],notes:{summary:'Готово',tasks:[],agreements:[],decisions:[],action_items:[]}}), getActiveMeeting:async()=>{await new Promise(done=>sim.initialized=done);return ok(null)}, getMeetingYourName:async()=>ok('Me'),
         listSystemAudioDevices:async()=>ok([]),setMeetingYourName:async()=>ok(null),
-        startMeeting:async(opts)=>{sim.cloud=opts.use_codex;sim.startFocus=opts.summary_focus;sim.starts++;return ok({id:42,title:'Demo',notes:{},status:'recording',started_at:Date.now(),speakers:[],utterances:[]})},
+        startMeeting:async(opts)=>{sim.cloud=opts.use_codex;sim.summaryMode=opts.summary_mode;sim.automatic=opts.automatic_codex;sim.startFocus=opts.summary_focus;sim.starts++;return ok({id:42,title:'Demo',notes:{},status:'recording',started_at:Date.now(),speakers:[],utterances:[]})},
         stopMeeting:async()=>{sim.ends++;return ok({id:42,status:"done",speakers:[],utterances:[],title:"Demo",notes:{summary:'Изменить план',agreements:['Согласовали поставку'],decisions:[],tasks:[{text:'Заказать коробки',context:'Для образцов',utterance_id:13,speaker:'Лена',owner:'Лена',deadline:'к среде',start_ms:1250}],action_items:[],method:'model'}})}
       };
       export const getCurrentWebviewWindow=()=>({listen});
@@ -97,7 +97,9 @@ const state = (globalThis.sim = {
         if(method==='meeting_wake_panel'){sim.minimized=false;sim.wakes=(sim.wakes??0)+1;return;}
         if(method==='detect_terms')return [];
         if(method==='meeting_get_assistant')return sim.cloud;
-        if(method==='meeting_set_assistant')return sim.cloud=args.useCodex;
+        if(method==='meeting_set_assistant'){sim.automatic=args.automaticCodex;sim.audio=false;return sim.cloud=args.useCodex;}
+        if(method==='meeting_audio_permission')return null;
+        if(method==='meeting_recheck_audio'){sim.recheck=args;return "";}
         if(method==='meeting_set_control')return args;
         if(method==='flow_folder'){sim.folders=(sim.folders??0)+1;return;}
         if(method==='flow_cancel_request'){
@@ -344,7 +346,7 @@ const state = (globalThis.sim = {
   );
   assert.match(
     document.querySelector("[data-assistant=hybrid]").textContent,
-    /локально.*Terra/i,
+    /локально.*Terra.*запрос/i,
   );
   assert.match(
     document.querySelector("[data-assistant=cloud]").textContent,
@@ -354,6 +356,15 @@ const state = (globalThis.sim = {
     document.querySelector("[data-assistant=local]").textContent,
     /Gemma/i,
   );
+  const summaryMode = document.querySelector(".hm-summary-route select");
+  assert.ok(summaryMode);
+  assert.equal(summaryMode.value, "local");
+  assert.deepEqual([...summaryMode.options].map(o=>o.value),["local","ask","cloud"]);
+  await turn(() => {
+    summaryMode.value = "ask";
+    summaryMode.dispatchEvent(new window.Event("change", {bubbles:true}));
+  });
+  assert.equal(localStorage.getItem("handymeet.summary-mode"),"ask");
   await click("[data-assistant=local]");
   assert.equal(localStorage.getItem("handymeet.assistant"), "local");
   const resetStyle = window.getComputedStyle(
@@ -487,6 +498,8 @@ const state = (globalThis.sim = {
   assert.deepEqual(state.position, normalPosition);
   assert.ok(!document.querySelector(".hm-quick-bar"));
   assert.equal(state.starts, 1);
+  assert.equal(state.summaryMode,"ask");
+  assert.equal(state.automatic,false);
   assert.equal(idle, undefined);
   const find = (selector) => {
     const el = document.querySelector(selector);
@@ -716,6 +729,8 @@ const state = (globalThis.sim = {
   await click("[data-assistant=cloud]");
   await click(".hm-assistant-confirm");
   assert.equal(state.cloud, true);
+  assert.equal(state.automatic, true);
+  assert.equal(state.summaryMode,"ask");
   assert.equal(localStorage.getItem("handymeet.assistant"), "local");
   await click(".hm-assistant-toggle");
   await click("[data-assistant=local]");
@@ -820,7 +835,7 @@ const state = (globalThis.sim = {
   await click('.hm-turn-preview [data-line-id="21"]');
   assert.ok(!document.querySelector("dialog"), "Клик не открывает диалог");
   assert.equal(document.querySelectorAll(".hm-selected-actions button").length, 2);
-  assert.equal(find(".hm-search-selection").textContent, "Искать термин");
+  assert.equal(find(".hm-search-selection").textContent, "Найти термин");
   assert.equal(find(".hm-find-example").textContent, "Найти пример");
   assert.ok(find(".hm-search-selection").disabled);
   await turn(() => window.dispatchEvent(new window.KeyboardEvent("keydown",{key:"Escape"})));
@@ -846,7 +861,7 @@ const state = (globalThis.sim = {
   assert.equal(document.querySelector(".hm-selected-actions"), null);
   await turn(() => document.dispatchEvent(new window.Event("pointerup")));
   assert.equal(find(".hm-find-example").textContent, "Найти пример");
-  assert.equal(find(".hm-search-selection").textContent, "Искать термин");
+  assert.equal(find(".hm-search-selection").textContent, "Найти термин");
   assert.equal(find(".hm-search-selection").disabled, false);
   assert.match(find(".hm-search-selection").title, /сорсинг.*дейли.*эй/);
   assert.ok(!document.querySelector("dialog"));
@@ -1073,6 +1088,7 @@ const state = (globalThis.sim = {
   assert.equal(state.ends, 0);
   assert.match(document.querySelector(".hm-meeting").textContent, /вебхук/);
   assert.equal(state.cloud, false);
+  assert.equal(state.automatic, false);
   if (!process.env.HANDYMEET_TEST_COPY) {
     await click(".hm-assistant-toggle");
     await click(".hm-familiar summary");
@@ -1096,7 +1112,7 @@ const state = (globalThis.sim = {
   state.answer = "Текущие вопросы — Выбранный фрагмент.";
   await selectWord(target, "ущие воп");
   assert.equal(find(".hm-search-selection").title, "текущие вопросы");
-  assert.equal(find(".hm-search-selection").textContent, "Искать термин");
+  assert.equal(find(".hm-search-selection").textContent, "Найти термин");
   await turn(() =>
     find(".hm-card-feed").dispatchEvent(new window.Event("scroll")),
   );

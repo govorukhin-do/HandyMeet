@@ -24,6 +24,7 @@ function fixture(
   mode: RecognitionMode,
   detect: Adapters["detect"],
   hold = false,
+  recheck?: Adapters["recheck"],
 ) {
   const requests: Record<string, unknown>[] = [];
   const answers: ((content: string) => void)[] = [];
@@ -32,6 +33,7 @@ function fixture(
   const flow = createFlow({
     mode: () => mode,
     detect,
+    recheck,
     load: () => "",
     save: () => {},
     read: async () => "",
@@ -748,4 +750,101 @@ test("join an immediately repeated acronym ending only for a question by the sam
     );
     flow.cancel(88);
   }
+});
+
+test("manual recheck supplies a second reading and limited context only on request", async () => {
+  const ids: number[] = [];
+  const { flow, requests } = fixture(
+    "hybrid",
+    async () => [],
+    false,
+    async (line) => {
+      ids.push(line.id);
+      return "Термин QXYZ";
+    },
+  );
+  await flow.receive(row(1, "Сейчас обсуждаем производство."));
+  const line = row(2, "Поговорим о квикс.");
+  await flow.receive(line);
+  assert.equal(ids.length, 0);
+  await flow.searchTerm(line, "квикс");
+  assert.deepEqual(ids, [2]);
+  const last = requests[requests.length - 1]!;
+  assert.equal(last.handyManual, true);
+  assert.match(JSON.stringify(last), /QXYZ/);
+  assert.match(JSON.stringify(last), /производство/);
+  assert.match(JSON.stringify(last), /квикс/);
+  assert.doesNotMatch(JSON.stringify(last), /Тестовый участник/);
+  flow.cancel(88);
+});
+test("unresolved acronym is rechecked once locally without granting cloud access", async () => {
+  const ids: number[] = [];
+  const { flow, requests } = fixture(
+    "hybrid",
+    async () => [],
+    false,
+    async (line) => {
+      ids.push(line.id);
+      return "Буквы QXYZ";
+    },
+  );
+  await flow.receive(row(1, "Как расшифровывается QXY?"));
+  assert.deepEqual(ids, [1]);
+  assert.ok(requests.length);
+  assert.equal(requests[0].handyManual, undefined);
+  assert.match(JSON.stringify(requests[0]), /QXYZ/);
+  flow.cancel(88);
+});
+test("no audio falls back to selected words, cancellation prevents a late model request", async () => {
+  const { flow, requests } = fixture(
+    "hybrid",
+    async () => [],
+    false,
+    async () => {
+      throw Error("unavailable");
+    },
+  );
+  await flow.searchTerm(row(1, "Тайна и тестовоеимя"), "тестовоеимя");
+  assert.equal(requests.length, 1);
+  assert.doesNotMatch(JSON.stringify(requests[0]), /Тайна/);
+  flow.cancel(88);
+  let finish!: (v: string) => void;
+  const b = fixture(
+    "hybrid",
+    async () => [],
+    false,
+    () =>
+      new Promise((done) => {
+        finish = done;
+      }),
+  );
+  const work = b.flow.searchTerm(row(1, "мэппинг"), "мэппинг");
+  await tick();
+  assert.equal(b.flow.getSnapshot().pendingHints.length, 1);
+  b.flow.cancel(88);
+  finish("mapping");
+  await work;
+  assert.equal(b.requests.length, 0);
+});
+
+test("an incorrect dictionary hit can still be rechecked manually, with one limited context", async () => {
+  const calls: unknown[][] = [];
+  const { flow, requests } = fixture(
+    "hybrid",
+    async () => [],
+    false,
+    async (...args) => {
+      calls.push(args);
+      return "Новое прочтение: ZXCV";
+    },
+  );
+  await flow.receive(row(1, "Это старый контекст."));
+  await flow.receive(row(2, "Рассматриваем изделие."));
+  await flow.receive(row(3, "Готовим чертёж."));
+  await flow.searchTerm(row(4, "CAD"), "CAD");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1], true);
+  assert.equal(calls[0][2], "Рассматриваем изделие. Готовим чертёж.");
+  assert.match(JSON.stringify(requests[requests.length - 1]), /ZXCV/);
+  flow.cancel(88);
 });

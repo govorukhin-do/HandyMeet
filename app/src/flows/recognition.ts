@@ -1,6 +1,11 @@
 export const modes = ["hybrid", "cloud", "local"] as const;
 export type RecognitionMode = (typeof modes)[number];
 export const preferenceKey = "handymeet.assistant";
+export const summaryKey = "handymeet.summary-mode";
+export function summaryMode() {
+  const saved = localStorage.getItem(summaryKey);
+  return saved === "cloud" || saved === "ask" ? saved : "local";
+}
 export const refineKey = "handymeet.refine-audio";
 export function modeFromStorage(raw: string | null): RecognitionMode {
   if (raw === null || raw === "subscription" || raw === "hybrid")

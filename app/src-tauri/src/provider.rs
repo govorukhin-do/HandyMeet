@@ -2,7 +2,7 @@
 //! Archived meetings do not inherit permission from a later call.
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     path::PathBuf,
     process::Stdio,
     sync::{
@@ -13,7 +13,7 @@ use std::{
 };
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
-static CLOUD: LazyLock<Mutex<HashSet<i64>>> = LazyLock::new(Default::default);
+static CLOUD: LazyLock<Mutex<HashMap<i64, bool>>> = LazyLock::new(Default::default);
 static EXIT: AtomicBool = AtomicBool::new(false);
 const LOCAL: &str = "http://127.0.0.1:12468/v1/chat/completions";
 const MODEL: &str = "gpt-6.2-sol";
@@ -26,16 +26,44 @@ pub fn shutdown() {
     EXIT.store(true, Ordering::Release);
     server::shutdown();
 }
-pub fn select(id: i64, cloud: bool) {
+// Presence permits explicitly requested answers. Only true permits automatic jobs.
+pub(crate) fn configure(id: i64, enabled: bool, automatic: bool) {
     let mut meetings = CLOUD.lock().unwrap_or_else(|e| e.into_inner());
-    if cloud {
-        meetings.insert(id);
+    if enabled {
+        meetings.insert(id, automatic);
     } else {
         meetings.remove(&id);
     }
 }
+#[cfg(test)]
+pub fn select(id: i64, enabled: bool) {
+    configure(id, enabled, enabled);
+}
 pub(crate) fn cloud_enabled(id: i64, replay: bool) -> bool {
-    !replay && id > 0 && CLOUD.lock().is_ok_and(|ids| ids.contains(&id))
+    !replay && id > 0 && CLOUD.lock().is_ok_and(|ids| ids.contains_key(&id))
+}
+#[derive(Clone, Copy)]
+enum Access {
+    Manual(i64),
+    Automatic(i64),
+    // Created only by the native post-meeting summary path.
+    Summary,
+}
+impl From<i64> for Access {
+    fn from(id: i64) -> Self {
+        Self::Manual(id)
+    }
+}
+impl Access {
+    fn allowed(self) -> bool {
+        match self {
+            Self::Summary => true,
+            Self::Manual(id) => cloud_enabled(id, false),
+            Self::Automatic(id) => {
+                id > 0 && CLOUD.lock().is_ok_and(|ids| ids.get(&id) == Some(&true))
+            }
+        }
+    }
 }
 fn logged_in(output: &str) -> bool {
     output
@@ -93,6 +121,7 @@ fn command() -> Result<Command, String> {
     let mut c = Command::new(binary()?);
     c.current_dir(&work)
         .kill_on_drop(true)
+        .env_remove("HANDYMEET_AUDIO_API_KEY")
         .env_remove("OPENAI_API_KEY")
         .env_remove("CODEX_API_KEY")
         .env_remove("OPENAI_BASE_URL")
@@ -106,7 +135,7 @@ fn command() -> Result<Command, String> {
     c.creation_flags(0x08000000);
     Ok(c)
 }
-async fn exec(prompt: &str, model: &str, id: i64) -> Result<String, String> {
+async fn exec(prompt: &str, model: &str, id: Access) -> Result<String, String> {
     let login = command()?
         .args(["login", "status"])
         .output()
@@ -118,7 +147,7 @@ async fn exec(prompt: &str, model: &str, id: i64) -> Result<String, String> {
     {
         return Err(SIGN_IN.into());
     }
-    if shutting_down() || !cloud_enabled(id, false) {
+    if shutting_down() || !id.allowed() {
         return Err("Поиск отменён".into());
     }
     let mut child = command()?
@@ -164,15 +193,20 @@ fn prepare(body: &mut Value) -> (&'static str, bool) {
         obj.remove("meetingId");
         obj.remove("replay");
         obj.remove("handyHint");
+        obj.remove("handyManual");
     }
     (if hint { HINT_MODEL } else { MODEL }, replay)
 }
 async fn cloud(
-    id: i64,
+    id: impl Into<Access>,
     body: &Value,
     model: &'static str,
     preview: Option<Preview>,
 ) -> Result<String, String> {
+    let id = id.into();
+    if !id.allowed() || shutting_down() {
+        return Err("Поиск отменён".into());
+    }
     let messages = body["messages"]
         .as_array()
         .ok_or("Нет текста для анализа")?;
@@ -184,7 +218,7 @@ async fn cloud(
         Err(e) if server::fallback(&e) => exec(&prompt, model, id).await?,
         other => other?,
     };
-    if shutting_down() || !cloud_enabled(id, false) {
+    if shutting_down() || !id.allowed() {
         return Err("Поиск отменён".into());
     }
     Ok(json!({"choices":[{"message":{"content":text.trim()}}]}).to_string())
@@ -202,12 +236,17 @@ pub(crate) async fn route_with_preview(
     if shutting_down() {
         return Err("HandyMeet завершает работу".into());
     }
+    let access = if body["handyManual"] == true && body["handyHint"] == true {
+        Access::Manual(id)
+    } else {
+        Access::Automatic(id)
+    };
     let (model, replay) = prepare(&mut body);
-    if cloud_enabled(id, replay) {
+    if !replay && access.allowed() {
         timeout(
             Duration::from_millis(timeout_ms.clamp(500, 120000) as u64),
             cloud(
-                id,
+                access,
                 &body,
                 model,
                 if model == HINT_MODEL { preview } else { None },
@@ -219,18 +258,42 @@ pub(crate) async fn route_with_preview(
         crate::flow::send_request(LOCAL.into(), body, false, timeout_ms).await
     }
 }
-pub async fn chat(
-    _app: &tauri::AppHandle,
-    id: i64,
-    body: Value,
-    timeout_ms: u32,
-) -> Result<String, String> {
-    route(id, body, timeout_ms).await
+pub(crate) async fn summarize(mut body: Value, use_cloud: bool) -> Result<String, String> {
+    prepare(&mut body);
+    if use_cloud {
+        timeout(
+            Duration::from_secs(110),
+            cloud(Access::Summary, &body, MODEL, None),
+        )
+        .await
+        .map_err(|_| "Истекло время ожидания итогов".to_owned())?
+    } else {
+        crate::flow::send_request(LOCAL.into(), body, false, 45000).await
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hybrid_blocks_automatic_jobs_even_after_switching_from_cloud() {
+        let id = 71380;
+        let auto = Access::Automatic(id);
+        let manual = Access::Manual(id);
+        configure(id, true, true);
+        assert!(auto.allowed() && manual.allowed());
+        configure(id, true, false);
+        assert!(!auto.allowed() && manual.allowed());
+        assert!(!cloud_enabled(id, true));
+        configure(id, false, false);
+        assert!(!auto.allowed() && !manual.allowed());
+    }
+    #[test]
+    fn manual_flag_is_private_routing_metadata() {
+        let mut body = json!({"handyManual":true, "handyHint":true});
+        prepare(&mut body);
+        assert!(body.get("handyManual").is_none());
+    }
     #[test]
     fn subscription_only_and_live_only() {
         assert!(!logged_in("Logged in using an API key"));

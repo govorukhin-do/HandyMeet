@@ -699,7 +699,7 @@ export function FocusView({
           finishSelection();
         }}
       >
-        {ru ? "Искать термин" : "Look up term"}
+        {ru ? "Найти термин" : "Look up term"}
       </button>
       <button
         type="button"

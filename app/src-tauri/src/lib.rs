@@ -851,6 +851,8 @@ pub fn run(cli_args: CliArgs) {
             commands::meeting::meeting_set_audio_device,
             commands::meeting::meeting_get_shortcuts,
             commands::meeting::meeting_set_shortcuts,
+            commands::meeting::meeting_audio_permission,
+            commands::meeting::meeting_recheck_audio,
             commands::meeting::start_meeting,
             commands::meeting::stop_meeting,
             commands::meeting::list_meetings,

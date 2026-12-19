@@ -2,7 +2,7 @@ use crate::meeting::{control::Controls, types::MeetingControl};
 use crate::meeting::capture::{self, CaptureHandle};
 use crate::meeting::diarize::{self, SpeakerTracker};
 use crate::meeting::notes;
-use crate::meeting::refine_audio::Review;
+use crate::meeting::refine_audio::{AudioRecheck, Review};
 use crate::meeting::store::MeetingStore;
 use crate::meeting::types::{
     AudioSource, MeetingListItem, MeetingRecord, MeetingStartOptions, MeetingStatus,
@@ -157,6 +157,7 @@ struct TranscribeJob {
 }
 
 struct LiveSession {
+    recheck: Arc<AudioRecheck>,
     controls: Arc<Controls>,
     meeting_id: i64,
     stop: Arc<AtomicBool>,
@@ -180,6 +181,12 @@ impl MeetingManager {
         })
     }
 
+    pub(crate) fn recheck(&self, id: i64) -> Option<Arc<AudioRecheck>> {
+        self.session.lock().ok()?.as_ref()
+            .filter(|live| live.meeting_id == id)
+            .map(|live| live.recheck.clone())
+    }
+
     pub fn control(&self) -> MeetingControl {
         let guard = self.session.lock().unwrap();
         let Some(session) = guard.as_ref() else { return MeetingControl::default() };
@@ -194,14 +201,17 @@ impl MeetingManager {
         Ok(MeetingControl { paused, muted })
     }
 
-    pub fn assistant(&self, meeting_id: i64, choice: Option<bool>) -> Result<bool, String> {
+    pub fn assistant(&self, meeting_id: i64, choice: Option<(bool,bool)>) -> Result<bool, String> {
         // Hold the live session lock across the check and update so a stale
         // request cannot alter the provider used for a completed meeting.
         let session = self.session.lock().unwrap();
         let active = session.as_ref().map(|live| live.meeting_id);
         crate::meeting::control::require_active(active, meeting_id)?;
-        if let Some(use_codex) = choice {
-            crate::provider::select(meeting_id, use_codex);
+        if let Some((use_codex,automatic)) = choice {
+            if let Some(live) = session.as_ref() {
+                live.recheck.set_upload(false);
+            }
+            crate::provider::configure(meeting_id, use_codex, automatic);
         }
         Ok(crate::provider::cloud_enabled(meeting_id, false))
     }
@@ -331,6 +341,8 @@ impl MeetingManager {
         let worker_stop = Arc::clone(&stop);
         let speaker_id_enabled = settings.meeting_speaker_id_enabled;
         let refine_audio = options.refine_audio.unwrap_or(false);
+        let recheck = Arc::new(AudioRecheck::new(meeting_id));
+        let worker_recheck = recheck.clone();
         let worker = thread::Builder::new()
             .name("meeting-session".into())
             .spawn(move || {
@@ -344,12 +356,15 @@ impl MeetingManager {
                     worker_controls,
                     speaker_id_enabled,
                     refine_audio,
+                    worker_recheck,
+                    options.summary_mode,
                 );
             })
             .map_err(|e| e.to_string())?;
 
-        crate::provider::select(meeting_id, options.use_codex);
+        crate::provider::configure(meeting_id, options.use_codex, options.automatic_codex);
         *session_guard = Some(LiveSession {
+            recheck,
             controls,
             meeting_id,
             stop,
@@ -368,6 +383,7 @@ impl MeetingManager {
             .take()
             .ok_or_else(|| "No meeting is being recorded".to_string())?;
         let meeting_id = session.meeting_id;
+        session.recheck.close();
         session.stop.store(true, Ordering::Relaxed);
         if let Some(capture) = session.capture.take() {
             capture.stop();
@@ -469,6 +485,8 @@ fn run_session(
     controls: Arc<Controls>,
     speaker_id_enabled: bool,
     refine_audio: bool,
+    recheck: Arc<AudioRecheck>,
+    summary_mode: Option<String>,
 ) {
     let Some(manager) = app.try_state::<Arc<MeetingManager>>() else {
         warn!("Meeting manager missing in session thread");
@@ -485,6 +503,7 @@ fn run_session(
     let transcribe_stop = Arc::clone(&stop);
     let transcribe_app = app.clone();
     let transcribe_your_name = your_name.clone();
+    let transcribe_recheck = recheck.clone();
     let transcribe_thread = thread::Builder::new()
         .name("meeting-transcribe".into())
         .spawn(move || {
@@ -495,6 +514,7 @@ fn run_session(
                 job_rx,
                 transcribe_stop,
                 refine_audio,
+                transcribe_recheck,
             )
         })
         .ok();
@@ -507,11 +527,12 @@ fn run_session(
     // setting is on — off by default reproduces the old "mic is always you"
     // behavior exactly.
     let (mut mic_tracker, mut sys_tracker) = SpeakerTracker::pair();
-    let origin = Instant::now();
+    let origin = recheck.origin;
 
     let mut last_mic = Instant::now();
     let mut last_sys = Instant::now();
     loop {
+        recheck.purge();
         let accept_mic = controls.accepts(true, false);
         let accept_sys = controls.accepts(false, false);
         // WASAPI can stop emitting packets completely when the caller stops talking.
@@ -602,7 +623,7 @@ fn run_session(
         .unwrap()
         .set_status(meeting_id, MeetingStatus::Processing);
 
-    finalize_meeting(&app, &manager, meeting_id, started_at, corrections);
+    finalize_meeting(&app, &manager, meeting_id, started_at, corrections, summary_mode);
 }
 
 fn transcribe_loop(
@@ -612,6 +633,7 @@ fn transcribe_loop(
     job_rx: mpsc::Receiver<TranscribeJob>,
     stop: Arc<AtomicBool>,
     refine_audio: bool,
+    recheck: Arc<AudioRecheck>,
 ) -> HashMap<i64, String> {
     let Some(manager) = app.try_state::<Arc<MeetingManager>>() else {
         return HashMap::new();
@@ -626,8 +648,7 @@ fn transcribe_loop(
     )])));
 
     while let Ok(job) = job_rx.recv() {
-        let saved = (refine_audio && (job.cut.follows_cut || job.cut.forced))
-            .then(|| job.cut.audio[..job.cut.samples].to_vec());
+        let saved = job.cut.audio[..job.cut.samples].to_vec();
         match transcription.transcribe(job.cut.audio) {
             Ok(text) => {
                 let text = text.trim().to_string();
@@ -676,6 +697,8 @@ fn transcribe_loop(
                     end_ms: job.end_ms,
                     text,
                 };
+                // Register the audio before the webview can request it by utterance ID.
+                recheck.remember(&utterance, &saved);
                 // Commit the append-only journal even with no active webview.
                 // The SQLite row remains authoritative when the journal is unavailable.
                 if let Err(err) = crate::flow::flow_append(app.clone(), meeting_id, serde_json::json!({
@@ -696,7 +719,7 @@ fn transcribe_loop(
                     // never forwarded to the live flow and never saved as audio.
                     review.observe(
                         &event.utterance,
-                        saved.as_deref().unwrap_or_default(),
+                        &saved,
                         job.cut.follows_cut,
                         job.cut.forced,
                         |clip| transcription.transcribe(clip).ok(),
@@ -721,6 +744,7 @@ fn finalize_meeting(
     meeting_id: i64,
     started_at: i64,
     mut corrections: HashMap<i64, String>,
+    summary_mode: Option<String>,
 ) {
     let mut meeting = match manager.store.lock().unwrap().get_meeting(meeting_id) {
         Ok(meeting) => meeting,
@@ -759,10 +783,26 @@ fn finalize_meeting(
     // Never wait for the language model while the capture worker is joining.
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let cloud = crate::provider::cloud_enabled(meeting_id, false);
+        // Capture and storage are already finished. Asking cannot extend recording.
+        let cloud = match summary_mode.as_deref() {
+            Some("cloud") => true,
+            Some("ask") => {
+                let handle = app.clone();
+                let title = meeting.title.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+                    handle.dialog().message(format!("Отправить текст встречи «{title}» в Codex для итогов? Звук останется локально."))
+                        .title("HandyMeet · Итоги встречи")
+                        .buttons(MessageDialogButtons::OkCancelCustom("Отправить в Codex".into(),"Локально".into()))
+                        .blocking_show()
+                }).await.unwrap_or(false)
+            }
+            _ => false,
+        };
+        if crate::provider::shutting_down() {return}
         let mut body = notes::request(&meeting.utterances, cloud);
         notes::apply_summary_focus(&mut body, &focus);
-        let Ok(reply) = crate::provider::chat(&app, meeting_id, body.clone(), if cloud { 110000 } else { 45000 }).await else {return};
+        let Ok(reply) = crate::provider::summarize(body.clone(),cloud).await else {return};
         let Some(updated) = notes::refine(&meeting.utterances, &notes, &body, &reply) else {return};
         if crate::provider::shutting_down() {return}
         let Some(manager) = app.try_state::<Arc<MeetingManager>>() else {return};

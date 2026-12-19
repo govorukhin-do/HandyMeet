@@ -98,6 +98,10 @@ pub struct MeetingStartOptions {
     #[serde(default)]
     pub use_codex: bool,
     #[serde(default)]
+    pub automatic_codex: bool,
+    #[serde(default)]
+    pub summary_mode: Option<String>,
+    #[serde(default)]
     pub refine_audio: Option<bool>,
     pub title: Option<String>,
     pub your_name: Option<String>,

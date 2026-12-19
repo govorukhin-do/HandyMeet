@@ -61,7 +61,7 @@ enum Phase {
     Streaming(Answer),
 }
 struct Request {
-    meeting: i64,
+    meeting: Access,
     model: &'static str,
     input: String,
     preview: Option<Preview>,
@@ -77,7 +77,7 @@ impl Request {
         }
     }
     fn cancelled(&self) -> bool {
-        self.reply.is_closed() || shutting_down() || !cloud_enabled(self.meeting, false)
+        self.reply.is_closed() || shutting_down() || !self.meeting.allowed()
     }
 }
 
@@ -147,16 +147,17 @@ impl Request {
 }
 
 pub(super) async fn request(
-    meeting: i64,
+    meeting: impl Into<Access>,
     model: &'static str,
     input: &str,
     preview: Option<Preview>,
 ) -> Output {
+    let meeting=meeting.into();
     let (reply, receive) = oneshot::channel();
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let sender = {
         let mut service = SERVICE.lock().unwrap_or_else(|e| e.into_inner());
-        if shutting_down() || !cloud_enabled(meeting, false) {
+        if shutting_down() || !meeting.allowed() {
             return Err("Поиск отменён".into());
         }
         if service.as_ref().is_none_or(|sender| sender.is_closed()) {
@@ -589,7 +590,7 @@ mod server_tests {
         select(79215, true);
         (
             Request {
-                meeting: 79215,
+                meeting: Access::Manual(79215),
                 model: HINT_MODEL,
                 input: "dummy text".into(),
                 preview: None,

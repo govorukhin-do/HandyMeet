@@ -26,6 +26,13 @@ export { defaultDictionary, glossary } from "./glossary.ts";
 const STORAGE_KEY = "handymeet.flows.v1";
 export const flow = createFlow({
   mode: meetingMode,
+  recheck: (line, manual, context) =>
+    invoke<string>("meeting_recheck_audio", {
+      meetingId: line.meeting_id,
+      utteranceId: line.id,
+      manual,
+      context,
+    }),
   detect: (text) => invoke<string[]>("detect_terms", { text }),
   request: async (url, body, allowExternal, timeoutMs, signal, preview) => {
     if (signal?.aborted) throw Error("Отменено");
