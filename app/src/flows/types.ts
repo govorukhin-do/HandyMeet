@@ -55,7 +55,6 @@ export type FlowResult = {
 };
 export type HintStyle = "short" | "example";
 export type Config = {
-  familiar?: string[];
   hintStyle: HintStyle;
   scenarios: Scenario[];
   activeIds: string[];
@@ -102,8 +101,10 @@ export function endpoint(step: Step) {
   return url.href;
 }
 export function validateScenario(s: Scenario) {
-  if (s.summaryFocus !== undefined &&
-      (typeof s.summaryFocus !== "string" || s.summaryFocus.length > 400))
+  if (
+    s.summaryFocus !== undefined &&
+    (typeof s.summaryFocus !== "string" || s.summaryFocus.length > 400)
+  )
     throw Error("До 400 символов в пожелании к итогам сценария");
   if (!validId(s.id) || !s.name?.trim())
     throw Error("Укажите название сценария");

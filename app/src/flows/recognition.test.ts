@@ -146,22 +146,11 @@ test("облачный режим разбирает реплику в обла�
   assert.match(JSON.stringify(requests), /Kafka/);
   assert.match(JSON.stringify(requests), /Saga/);
 });
-test("уже знаю подавляет автоматические подсказки, ручной поиск остаётся", async () => {
-  const { flow, requests } = fixture("hybrid", async () => ["Kafka"]);
-  flow.markKnown("Kafka");
-  await flow.receive(row(1, "Команда выбрала Kafka"));
-  assert.equal(requests.length, 0);
-  await flow.searchTerm(row(1, "Команда выбрала Kafka"), "Kafka");
-  assert.equal(requests.length, 1);
-  flow.forgetKnown("Kafka");
-  assert.deepEqual(flow.getSnapshot().familiar, []);
-});
-
-test("список знакомых терминов переживает перезапуск, удаление восстанавливает подсказки", async () => {
+test("old hidden terms return on migration without changing the dictionary or meeting settings", async () => {
   let storage = "";
   const init = () =>
     createFlow({
-      mode: () => "local",
+      mode: () => "hybrid",
       detect: async () => [],
       request: async () => "",
       read: async () => "",
@@ -171,19 +160,23 @@ test("список знакомых терминов переживает пер
       },
       load: () => storage,
     });
-  const f = init();
-  f.markKnown("DevOps");
+  init().setActive(["terms"]);
+  const before = JSON.parse(storage);
+  storage = JSON.stringify({ ...before, familiar: ["devops"] });
   const restarted = init();
-  assert.deepEqual(restarted.getSnapshot().familiar, ["devops"]);
-  await restarted.receive(row(5, "Мы используем DevOps."));
-  assert.equal(restarted.getSnapshot().results.length, 0);
-  restarted.forgetKnown("DevOps");
-  await restarted.receive(row(6, "Мы используем DevOps."));
-  assert.equal(restarted.getSnapshot().results.length, 1);
+  await restarted.receive(row(1, "Мы используем DevOps."));
+  await restarted.receive(row(2, "Мы используем DevOps."));
+  await restarted.receive({
+    ...row(3, "Мы используем DevOps."),
+    meeting_id: 89,
+  });
+  assert.equal(restarted.getSnapshot().results.length, 2);
+  assert.deepEqual(JSON.parse(storage), before);
+  assert.equal("markKnown" in restarted, false);
+  assert.equal("familiar" in restarted.getSnapshot(), false);
 });
-test("явный вопрос о знакомом термине важнее автоматического фильтра", async () => {
+test("явный вопрос о сокращении передаётся один раз", async () => {
   const { flow, requests } = fixture("hybrid", async () => []);
-  flow.markKnown("DDD");
   await flow.receive(row(1, "Что такое DDD?"));
   assert.equal(requests.length, 1);
 });
@@ -474,7 +467,7 @@ test("миграция убирает автоматические пример�
     ],
   });
   f.setExampleOptions("Проект", "mine");
-  f.markKnown("Kafka");
+  f.setActive(["terms"]);
   assert.doesNotMatch(storage, /exampleContext|exampleScenarioId|Проект/);
   storage = JSON.stringify({
     ...JSON.parse(storage),
@@ -499,7 +492,7 @@ test("миграция убирает автоматические пример�
   assert.equal(requests[0].handyExample, true);
   assert.doesNotMatch(JSON.stringify(requests), /Старый проект|mine|localhost/);
   assert.equal(v.getSnapshot().hintStyle, "short");
-  assert.deepEqual(v.getSnapshot().familiar, ["kafka"]);
+  assert.equal("familiar" in v.getSnapshot(), false);
   assert.throws(() => v.setExampleOptions("a".repeat(1501)));
   v.setExampleOptions("");
   assert.equal(init().getSnapshot().exampleContext, "");
@@ -777,7 +770,7 @@ test("manual recheck supplies a second reading and limited context only on reque
   assert.doesNotMatch(JSON.stringify(last), /Тестовый участник/);
   flow.cancel(88);
 });
-test("unresolved acronym is rechecked once locally without granting cloud access", async () => {
+test("uncertain transcription in an explicit question is rechecked once locally without granting cloud access", async () => {
   const ids: number[] = [];
   const { flow, requests } = fixture(
     "hybrid",
@@ -788,7 +781,7 @@ test("unresolved acronym is rechecked once locally without granting cloud access
       return "Буквы QXYZ";
     },
   );
-  await flow.receive(row(1, "Как расшифровывается QXY?"));
+  await flow.receive(row(1, "Как расшифровывается КьюИкс?"));
   assert.deepEqual(ids, [1]);
   assert.ok(requests.length);
   assert.equal(requests[0].handyManual, undefined);
@@ -846,5 +839,243 @@ test("an incorrect dictionary hit can still be rechecked manually, with one limi
   assert.equal(calls[0][1], true);
   assert.equal(calls[0][2], "Рассматриваем изделие. Готовим чертёж.");
   assert.match(JSON.stringify(requests[requests.length - 1]), /ZXCV/);
+  flow.cancel(88);
+});
+
+test("automatic hints listen to system sound only, manual search still accepts the microphone", async () => {
+  for (const mode of ["hybrid", "cloud", "local"] as const) {
+    const seen: string[] = [];
+    const { flow, requests, saved } = fixture(
+      mode,
+      async (text) => {
+        seen.push(text);
+        return ["Kafka"];
+      },
+      false,
+      async (line) => {
+        seen.push(line.text);
+        return "";
+      },
+    );
+    const mic = {
+      ...row(1, "Что такое Kafka?"),
+      source: "microphone" as const,
+    };
+    await flow.receive(mic);
+    await flow.receive({ ...mic, id: 2, text: "SOLID" });
+    await flow.suggestRecent(88);
+    assert.equal(saved.filter((e) => e.kind === "transcript").length, 2);
+    assert.equal(flow.getSnapshot().results.length, 0);
+    assert.equal(requests.length, 0);
+    assert.equal(seen.length, 0);
+    await flow.searchTerm(mic, "Kafka");
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].handyManual, true);
+    await flow.receive(row(3, "SOLID"));
+    assert.ok(
+      flow.getSnapshot().results.some((r) => r.text.startsWith("SOLID\n")),
+    );
+    flow.cancel(88);
+  }
+});
+test("ordinary words and nested candidates do not produce independent automatic jobs", async () => {
+  const { flow, requests } = fixture("hybrid", async (text) =>
+    [
+      "Computer",
+      "Computer Vision",
+      "настройки",
+      "инструментами",
+      "правило",
+      "компьютера",
+    ].filter((w) => text.includes(w)),
+  );
+  await flow.receive(
+    row(1, "Проверим настройки компьютера, правило работы с инструментами."),
+  );
+  await flow.receive(row(2, "Используем Computer Vision."));
+  assert.deepEqual(
+    requests.map(
+      (r) => JSON.parse((r.messages as { content: string }[])[1].content).text,
+    ),
+    ["Computer Vision"],
+  );
+  await flow.searchTerm(row(3, "Настройки компьютера"), "компьютера");
+  assert.equal(requests.length, 2);
+  flow.cancel(88);
+});
+test("short engineering terms get immediate definitions, uncertain expansion is labelled", async () => {
+  let checks = 0;
+  const { flow, requests } = fixture(
+    "hybrid",
+    async () => {
+      checks++;
+      return [];
+    },
+    false,
+    async () => {
+      checks++;
+      return "";
+    },
+  );
+  for (const [i, text] of [
+    "Computer Aided инжиниринг!",
+    "ДВС",
+    "МКЭ",
+  ].entries())
+    await flow.receive(row(i + 1, text));
+  assert.equal(checks, 0);
+  assert.equal(requests.length, 0);
+  const cards = flow.getSnapshot().results.map((r) => r.text);
+  assert.equal(cards.length, 3);
+  assert.match(cards[0], /CAE\n.*[Вв]озможно.*Computer-Aided Engineering/);
+  assert.match(cards[1], /ДВС\nДвигатель внутреннего сгорания/);
+  assert.match(cards[2], /МКЭ\nМетод конечных элементов/);
+  flow.cancel(88);
+});
+test("a clear unknown initialism skips detection and speech recheck and is sent once", async () => {
+  let checks = 0;
+  const { flow, requests } = fixture(
+    "hybrid",
+    async () => {
+      checks++;
+      return [];
+    },
+    false,
+    async () => {
+      checks++;
+      return "";
+    },
+  );
+  await flow.receive(row(1, "ZXPL."));
+  await flow.receive(row(2, "ZXPL."));
+  assert.equal(checks, 0);
+  assert.equal(requests.length, 1);
+  flow.cancel(88);
+});
+test("ambiguous engineering readings require relevant context and never leak prompt labels", async () => {
+  const { flow, requests, answers } = fixture("hybrid", async () => [], true);
+  const work = flow.receive(row(1, "КЕ."));
+  await tick();
+  if (answers.length) answers[0]("secondReading — повторное распознавание");
+  await work;
+  assert.ok(
+    !flow
+      .getSnapshot()
+      .results.some(
+        (r) => r.text.includes("secondReading") || r.text.startsWith("CAE"),
+      ),
+  );
+  await flow.receive(row(2, "Про инженерную систему КЕ."));
+  assert.match(
+    flow
+      .getSnapshot()
+      .results.filter((r) => r.status === "ok")
+      .map((r) => r.text)
+      .join(" "),
+    /CAE/,
+  );
+  flow.cancel(88);
+});
+
+test("cloud validates several definitions against speech in one request", async () => {
+  const { flow, requests, answers } = fixture("cloud", async () => [], true);
+  const work = flow.receive(row(1, "Сравниваем Kafka и Redis на компьютере."));
+  await tick();
+  answers[0](
+    JSON.stringify([
+      { term: "Kafka", definition: "Платформа потоковой обработки событий." },
+      { term: "Redis", definition: "Хранилище в памяти." },
+      { term: "Подмена", definition: "Лишнее." },
+      { term: "компьютере", definition: "Лишнее." },
+    ]),
+  );
+  await tick();
+  assert.equal(requests.length, 1);
+  assert.deepEqual(
+    flow
+      .getSnapshot()
+      .results.map((x) => x.text)
+      .sort(),
+    [
+      "Kafka\nПлатформа потоковой обработки событий.",
+      "Redis\nХранилище в памяти.",
+    ],
+  );
+  await work;
+  flow.cancel(88);
+});
+test("control words never replace the requested term", async () => {
+  const { flow, requests, answers } = fixture("hybrid", async () => [], true);
+  const work = flow.receive(row(1, "Что такое ZXQA?"));
+  await tick();
+  assert.equal(requests.length, 1);
+  answers[0]("secondReading — вторая версия записи.");
+  await work;
+  assert.equal(
+    flow.getSnapshot().results.filter((r) => r.status === "ok").length,
+    0,
+  );
+  flow.cancel(88);
+});
+test("engineering sounds require a relevant cue", async () => {
+  const { flow } = fixture("hybrid", async () => []);
+  await flow.receive(row(1, "Задайте значение КЕ."));
+  assert.ok(!flow.getSnapshot().results.some((r) => r.text.startsWith("CAE")));
+  await flow.receive(row(2, "Используем КАЕ-систему для расчётов."));
+  assert.match(
+    flow
+      .getSnapshot()
+      .results.map((r) => r.text)
+      .join(" "),
+    /CAE\n.*Computer-Aided Engineering/,
+  );
+  flow.cancel(88);
+});
+
+test("archive distinguishes recognition, detection, waiting and explanation without raw audio", async () => {
+  const { flow, saved } = fixture("hybrid", async () => ["Kafka"]);
+  await flow.receive(row(1, "Мы настраиваем Kafka."));
+  const transcript = saved.find((r) => r.kind === "transcript")!;
+  const result = saved.find((r) => r.kind === "result")!;
+  assert.equal(typeof transcript.receivedAt, "number");
+  assert.equal(result.hintMode, "hybrid");
+  assert.equal(result.hintRoute, "separate");
+  const stages = [
+    transcript.receivedAt,
+    result.candidateAt,
+    result.startedAt,
+    result.explainAt,
+    result.at,
+  ];
+  assert.ok(
+    stages.every(
+      (v, i) => typeof v === "number" && (!i || v >= Number(stages[i - 1])),
+    ),
+  );
+  flow.cancel(88);
+});
+test("common words alone never start automatic detection in either mode", async () => {
+  for (const mode of ["hybrid", "cloud"] as const) {
+    let count = 0;
+    const { flow, requests } = fixture(mode, async () => {
+      count++;
+      return [];
+    });
+    await flow.receive(row(1, "Computer."));
+    assert.equal(count, 0);
+    assert.equal(requests.length, 0);
+    flow.cancel(88);
+  }
+});
+
+test("spoken SOLID with Russian case endings uses the stored definition only for hints", async () => {
+  const { flow, requests, saved } = fixture("hybrid", async () => ["Солида"]);
+  await flow.receive(row(1, "Расскажи о принципах Солида."));
+  assert.equal(requests.length, 0);
+  assert.match(flow.getSnapshot().results[0].text, /SOLID\nПять принципов/);
+  assert.equal(
+    saved.find((x) => x.kind === "transcript")?.text,
+    "Расскажи о принципах Солида.",
+  );
   flow.cancel(88);
 });

@@ -75,7 +75,7 @@ test("Собственное определение и повтор сохран
   assert.equal(terms.forHint("DevOps").explain("DevOps", seen), "");
 });
 
-test("Оба источника получают ответы без запуска модели и очереди", async () => {
+test("Собеседники получают ответы без запуска модели и очереди", async () => {
   let calls = 0;
   const flow = createFlow({
     load: () => "",
@@ -101,7 +101,7 @@ test("Оба источника получают ответы без запус�
       text,
       speaker_id: "test",
       speaker_name: "Тест",
-      source: id % 2 ? "system" : "microphone",
+      source: "system",
       start_ms: id * 2000,
       end_ms: id * 2000 + 1000,
     });

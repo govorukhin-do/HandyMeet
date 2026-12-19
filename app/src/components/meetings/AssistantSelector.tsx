@@ -9,7 +9,7 @@ import {
   Workflow,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { flow, useFlows } from "../../flows";
+import { flow } from "../../flows";
 import { usePending } from "../../flows/usePending";
 import {
   modes,
@@ -30,7 +30,6 @@ export function AssistantSelector({ meetingId }: { meetingId?: number }) {
   return <Picker key={meetingId ?? "default"} meetingId={meetingId} />;
 }
 function Picker({ meetingId }: { meetingId?: number }) {
-  const { familiar = [] } = useFlows();
   const ru = useTranslation().i18n.language.startsWith("ru");
   const [summary, setSummary] = useState(summaryMode);
   const [audio, setAudio] = useState<boolean | null>(null);
@@ -323,29 +322,6 @@ function Picker({ meetingId }: { meetingId?: number }) {
                     ? "«Найти термин» перепроверяет звук локально через Whisper Small."
                     : "Look up term rechecks audio locally with Whisper Small."}
                 </p>
-              )}
-              {familiar.length > 0 && (
-                <details className="hm-familiar">
-                  <summary>
-                    {ru ? "Уже знаю" : "Familiar terms"} · {familiar.length}
-                  </summary>
-                  {familiar.map((term) => (
-                    <button
-                      key={term}
-                      type="button"
-                      title={ru ? "Вернуть подсказки" : "Restore hints"}
-                      onClick={() => {
-                        try {
-                          flow.forgetKnown(term);
-                        } catch (e) {
-                          send({ type: "failure", message: String(e) });
-                        }
-                      }}
-                    >
-                      {term} ×
-                    </button>
-                  ))}
-                </details>
               )}
             </>
           )}

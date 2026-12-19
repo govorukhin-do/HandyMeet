@@ -6,7 +6,7 @@ import type { Line } from "./types.ts";
 const line: Line = {
   id: 1,
   meeting_id: 5,
-  source: "microphone",
+  source: "system",
   speaker_name: "Я",
   speaker_id: "m",
   text: "Как расшифровывается термин XYZ?",

@@ -27,6 +27,12 @@ export function detectionWindow(line: Line, previous?: Line) {
 }
 const word = /[\p{L}\p{N}_]/u;
 const safe = /^[\p{L}\p{N}.][\p{L}\p{M}\p{N}#.'’+/‐‑_ -]{0,76}$/u;
+// Suppress generic standalone suggestions, not technical phrases such as
+// "computer vision", glossary entries, or words the user selected.
+const ordinary =
+  /^(?:computers?|settings?|rules?|tools?|engineering|компьютер(?:а|у|ом|е|ы|ов|ам|ами|ах)?|настрой(?:к[аиуе]|кой|кам|ками|ках|ку|ке|ок)|правил(?:о|а|у|ом|е|ам|ами|ах)?|инструмент(?:а|у|ом|е|ы|ов|ам|ами|ах)?|систем(?:а|ы|е|у|ой|ам|ами|ах)?|инженерн(?:ые|ых|ым|ыми) расч[её]т(?:ы|ов|ам|ами|ах)?|secondReading)$/iu;
+export const commonWordOnly = (text: string) =>
+  ordinary.test(text.trim().replace(/[.!?…]+$/u, ""));
 const ignore =
   /^(?:метод|термин|технология|паттерн|подход|слово|модель|алгоритм|система|объясни|это|да|ну|нет|вот|сегодня|вчера|завтра|спасибо|пример|например|так|всё|здесь|потом|подожди|конечно|понятно|готово|привет)$/iu;
 // Plain conversation, especially one-word replies, needs a detector verdict.
@@ -61,6 +67,8 @@ export function findCandidates(
       name.length < 2 ||
       !safe.test(name) ||
       ignore.test(name) ||
+      (ordinary.test(name) &&
+        !(directQuestion(fallbackText) && name === fallback)) ||
       name.split(/\s+/u).length > 6 ||
       !/\p{L}/u.test(name)
     )

@@ -187,7 +187,6 @@ function ExampleResult({
 }
 
 function HintCard({
-  known,
   explain,
   row,
   pinned,
@@ -197,7 +196,6 @@ function HintCard({
   counter,
 }: {
   row: FlowResult;
-  known: (name: string, row: FlowResult) => void;
   explain: ReturnType<typeof useExplanations>;
   pinned: boolean;
   act: Action;
@@ -269,27 +267,14 @@ function HintCard({
           ru={ru}
         />
       )}
-      {!collapsed && term && (
+      {!collapsed && term && !task && (
         <div className="hm-term-actions">
-          {!task && (
-            <button
-              type="button"
-              className="hm-more"
-              onClick={() => explain.request(term, row, row.id)}
-            >
-              {ru ? "Рассказать подробнее" : "Tell me more"}
-            </button>
-          )}
           <button
             type="button"
-            className="hm-focus-known"
-            aria-label={ru ? "Уже знаю" : "I know this"}
-            onClick={() => {
-              if (task) explain.close(task.id);
-              known(term, row);
-            }}
+            className="hm-more"
+            onClick={() => explain.request(term, row, row.id)}
           >
-            {ru ? "Уже знаю" : "I know this"}
+            {ru ? "Рассказать подробнее" : "Tell me more"}
           </button>
         </div>
       )}
@@ -313,7 +298,6 @@ type Props = {
   overlay: { checked: boolean; change: (value: boolean) => void };
   lookups: Line[];
   preview?: { line: Line; text: string };
-  known: (name: string, row: FlowResult) => void;
   cancelLookup: (line: Line) => void;
   searchTerm: (line: Line, term: string) => void;
   failure: string;
@@ -597,7 +581,6 @@ export function FocusView({
   muted,
   overlay,
   lookups,
-  known,
   preview,
   cancelLookup,
   searchTerm,
@@ -865,7 +848,6 @@ export function FocusView({
             aria-label={ru ? "Закреплённые" : "Pinned"}
           >
             <HintCard
-              known={known}
               explain={explain}
               key={current.id}
               row={current}
@@ -916,7 +898,6 @@ export function FocusView({
           )}
           {fresh.map((row) => (
             <HintCard
-              known={known}
               explain={explain}
               key={row.id}
               row={row}

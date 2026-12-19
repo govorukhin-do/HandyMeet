@@ -117,7 +117,6 @@ export function upgradePresets(config: Config): Config {
     activeIds,
     dictionary: upgradeDictionary(config.dictionary, config.dictionaryVersion),
     dictionaryVersion,
-    familiar: config.familiar,
     hintStyle: "short",
   };
 }

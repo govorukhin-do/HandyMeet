@@ -28,7 +28,7 @@ test("Повторный прямой вопрос о термине занов�
 const prefix: Line = {
   id: 1,
   meeting_id: 5,
-  source: "microphone",
+  source: "system",
   speaker_id: "me",
   speaker_name: "Я",
   text: "Что такое метод?",
@@ -163,7 +163,7 @@ test("Приоритеты по RICE получают локальную кар�
 test("Вопрос не переносится на другого говорящего, аудиоканал, встречу или длинную паузу", async () => {
   for (const patch of [
     { speaker_id: "other" },
-    { source: "system" as const },
+    { source: "microphone" as const },
     { meeting_id: 8 },
     { start_ms: 39_000 },
     { start_ms: 1500 },
@@ -173,9 +173,9 @@ test("Вопрос не переносится на другого говоря�
     await flow.receive({ ...name, text: "MoSCoW", ...patch });
     assert.deepEqual(
       messages().map((m) => m.text),
-      ["MoSCoW"],
+      "source" in patch ? [] : ["MoSCoW"],
     );
-    assert.equal(messages()[0].context, "");
+    if (!("source" in patch)) assert.equal(messages()[0].context, "");
   }
 });
 

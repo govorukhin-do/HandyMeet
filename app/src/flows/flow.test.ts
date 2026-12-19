@@ -20,9 +20,14 @@ test("only selected custom scenarios contribute to this recording's notes", () =
   const b = { ...a, id: "b", summaryFocus: "Next meeting" };
   const builtin = { ...hints, summaryFocus: "Ignored" };
   assert.equal(meetingSummaryFocus([]), "");
-  assert.equal(meetingSummaryFocus([builtin, a, b, { ...a, id: "c" }]), "Risks\nNext meeting");
+  assert.equal(
+    meetingSummaryFocus([builtin, a, b, { ...a, id: "c" }]),
+    "Risks\nNext meeting",
+  );
   assert.equal(meetingSummaryFocus([b]), "Next meeting");
-  assert.throws(() => validateScenario({ ...a, summaryFocus: "x".repeat(401) }));
+  assert.throws(() =>
+    validateScenario({ ...a, summaryFocus: "x".repeat(401) }),
+  );
 });
 
 const line: Line = {
@@ -720,7 +725,7 @@ test("migrate original presets once, keeping the custom dictionary, active selec
   );
   assert.ok(snapshot.scenarios.some((s) => s.steps[0].prompt === "По-своему"));
   assert.ok(snapshot.scenarios.some((s) => s.name === "Свои договорённости"));
-  upgraded.markKnown("Пример");
+  upgraded.setActive(snapshot.activeIds);
   assert.deepEqual(
     createFlow(deps).getSnapshot().scenarios,
     snapshot.scenarios,
@@ -774,20 +779,18 @@ const mic: Line = {
   speaker_name: "Я",
   text: "Вебхук",
 };
-test("self-test: microphone terms appear once in the live panel and in a local replay", async () => {
-  const { flow, calls } = fixture();
+test("the microphone stays in the transcript without suppressing the other person's first hint", async () => {
+  const { flow, entries, calls } = fixture();
   flow.setActive(["terms"]);
   await flow.receive(mic);
-  const result = flow.getSnapshot().results[0];
-  assert.ok(result?.visible, "microphone must reach the hint card");
-  assert.equal(result.speaker, "Я");
-  assert.match(result.text, /Webhook/);
-  await flow.receive({ ...line, id: 2, text: "вебхук" });
-  assert.equal(flow.getSnapshot().results.length, 1);
-  await flow.receive({ ...line, id: 3 });
-  assert.equal(flow.getSnapshot().results.length, 2);
+  assert.equal(flow.getSnapshot().results.length, 0);
+  assert.ok(
+    entries.some((e) => e.kind === "transcript" && e.source === "microphone"),
+  );
+  await flow.receive({ ...line, id: 2, text: mic.text });
+  assert.match(flow.getSnapshot().results[0]?.text ?? "", /Webhook/);
   await flow.replay(5, [mic]);
-  assert.equal(flow.getSnapshot().results[2]?.replay, true);
+  assert.equal(flow.getSnapshot().results[1]?.replay, true);
   assert.equal(calls.length, 0);
 });
 test("a saved system-only built-in preset upgrades without a duplicate or losing its style", async () => {
@@ -815,7 +818,7 @@ test("a saved system-only built-in preset upgrades without a duplicate or losing
     }),
   );
   const saved = createFlow(deps);
-  await saved.receive({ ...mic, text: "Шардинг" });
+  await saved.receive({ ...line, text: "Шардинг" });
   assert.equal(calls.length, 1);
   assert.match(JSON.stringify(calls[0].body), /Шардинг/);
   assert.equal(saved.getSnapshot().hintStyle, "short");
@@ -825,7 +828,7 @@ test("a saved system-only built-in preset upgrades without a duplicate or losing
   );
   assert.equal(saved.getSnapshot().results[0]?.visible, true);
 });
-test("После обновления Подсказки слышат микрофон при старом фильтре только для собеседников, а другие сценарии сохраняют свои фильтры", async () => {
+test("После обновления Подсказки пропускают микрофон, а другие сценарии сохраняют свои фильтры", async () => {
   const { flow, deps, calls } = fixture();
   flow.save(recipe(hook("handler")));
   flow.setActive(["terms", "ajtb-interview", "demo"]);
@@ -834,7 +837,7 @@ test("После обновления Подсказки слышат микро
   );
   const restored = createFlow(deps);
   await restored.receive(mic);
-  assert.match(restored.getSnapshot().results[0]?.text ?? "", /Webhook/);
+  assert.equal(restored.getSnapshot().results.length, 0);
   assert.equal(calls.length, 0);
   await restored.receive({ ...line, id: 2 });
   assert.equal(calls.length, 2);
@@ -844,7 +847,7 @@ test("После обновления Подсказки слышат микро
       .getSnapshot()
       .results.some((r) => r.text.startsWith("Event Sourcing")),
   );
-  restored.markKnown("Склад");
+  restored.setActive(["terms"]);
   assert.equal("hintSource" in JSON.parse(deps.load()), false);
 });
 
@@ -856,8 +859,8 @@ test("Смена помощника отбрасывает старую очер
   );
   t.after(() => first.resolve(ok));
   flow.setActive(["terms"]);
-  const previous = flow.receive({ ...mic, text: "локально один" });
-  const waiting = flow.receive({ ...mic, id: 2, text: "локально два" });
+  const previous = flow.receive({ ...line, text: "локально один" });
+  const waiting = flow.receive({ ...line, id: 2, text: "локально два" });
   await flow.receive({ ...line, meeting_id: 6, text: "другая встреча" });
   await tick();
   const change = deferred();
@@ -865,13 +868,13 @@ test("Смена помощника отбрасывает старую очер
     5,
     async () => (await change.promise) === "ok",
   );
-  const during = flow.receive({ ...mic, id: 3, text: "во время смены" });
+  const during = flow.receive({ ...line, id: 3, text: "во время смены" });
   await tick();
   assert.equal(calls.length, 2);
   change.resolve("ok");
   assert.equal(await switched, true);
   await Promise.all([previous, waiting, during]);
-  await flow.receive({ ...mic, id: 4, text: "новый вопрос" });
+  await flow.receive({ ...line, id: 4, text: "новый вопрос" });
   await flow.receive({
     ...line,
     meeting_id: 6,
@@ -894,16 +897,16 @@ test("После сбоя переключения помощника новые
     }),
     /Сбой/,
   );
-  await flow.receive({ ...mic, text: "проверка" });
+  await flow.receive({ ...line, text: "проверка" });
   assert.equal(calls.length, 1);
 });
 
-test("Когда с микрофона спрашивают про метод Солид и расшифровку каждой буквы, нужна одна полная подсказка без ожидания модели", async () => {
+test("Когда собеседники спрашивают про метод Солид и расшифровку каждой буквы, нужна одна полная подсказка без ожидания модели", async () => {
   const { flow, calls } = fixture();
   flow.setActive(["terms"]);
-  await flow.receive({ ...mic, text: "Объясни метод Солид?" });
+  await flow.receive({ ...line, text: "Объясни метод Солид?" });
   await flow.receive({
-    ...mic,
+    ...line,
     id: 2,
     start_ms: 3100,
     end_ms: 4400,
@@ -923,16 +926,16 @@ test("Когда с микрофона спрашивают про метод С
   ]) {
     assert.ok(results[0].text.includes(name), name);
   }
-  await flow.receive({ ...mic, id: 3, text: "А как расшифровывается HTTP?" });
+  await flow.receive({ ...line, id: 3, text: "А как расшифровывается HTTP?" });
   assert.equal(calls.length, 1);
 });
 
 test("Повторная прямая просьба расшифровать SOLID возвращает исчезнувшую подсказку, простое упоминание не дублирует её", async () => {
   const { flow, calls } = fixture();
   flow.setActive(["terms"]);
-  await flow.receive({ ...mic, id: 11, text: "Начнём с SOLID" });
+  await flow.receive({ ...line, id: 11, text: "Начнём с SOLID" });
   await flow.receive({
-    ...mic,
+    ...line,
     id: 12,
     start_ms: 70000,
     end_ms: 71000,
@@ -940,7 +943,7 @@ test("Повторная прямая просьба расшифровать SO
   });
   assert.equal(flow.getSnapshot().results.length, 1);
   await flow.receive({
-    ...mic,
+    ...line,
     id: 13,
     start_ms: 80000,
     end_ms: 82000,
@@ -1010,7 +1013,7 @@ test("После миграции любого из двух форматов п
     flow.setActive(["terms"]);
     await flow.receive({ ...line, text: "Что такое HTTP?" });
     await flow.receive({
-      ...mic,
+      ...line,
       id: 2,
       start_ms: 3100,
       end_ms: 4400,

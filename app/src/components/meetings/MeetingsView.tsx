@@ -791,14 +791,6 @@ export function MeetingsView({
         preview={
           preview && lookups.includes(preview.line) ? preview : undefined
         }
-        known={(name, row) => {
-          try {
-            flow.markKnown(name);
-            setCards((previous) => updateCards(previous, "dismiss", row));
-          } catch (e) {
-            report(e);
-          }
-        }}
         cancelLookup={flow.cancelLookup}
         searchTerm={(line, term) => {
           void flow.searchTerm(line, term).catch(report);

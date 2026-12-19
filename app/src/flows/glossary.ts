@@ -78,7 +78,7 @@ function technicalHints(map: Map<string, Item>) {
       name,
       description,
       when,
-      expands: name === "RPA" || name === "CAD" || name === "CAPP",
+      expands: ["RPA", "CAD", "CAPP", "CAE", "ДВС", "МКЭ"].includes(name),
     };
     for (const alias of aliases) {
       const key = fold(alias);
@@ -96,6 +96,39 @@ function technicalHints(map: Map<string, Item>) {
       "computer aided process planning",
       "computer-aided process planning",
     ],
+  );
+  const cae =
+    "Computer-Aided Engineering — инженерные расчёты и моделирование. Например, до изготовления кронштейна можно проверить, выдержит ли он нагрузку.";
+  add("CAE", cae, [
+    "CAE",
+    "C A E",
+    "си эй и",
+    "computer aided engineering",
+    "computer-aided engineering",
+  ]);
+  // Common ASR confusions are evidence only in the complete phrase or
+  // with an engineering cue. A bare КЕ can mean something else.
+  const possibleCae = "Возможно, имеется в виду " + cae;
+  add("CAE", possibleCae, [
+    "computer edit engineering",
+    "computer aided инжиниринг",
+    "компьютер эйдед инжиниринг",
+  ]);
+  add(
+    "CAE",
+    possibleCae,
+    ["КАЕ", "КЕ", "САЕ", "Кэй и"],
+    /(?:инженерн|расч[её]т|моделир|(?:ка[еэ]|сае)[ -]+систем|систем[аеыу]?\s+(?:ка[еэ]|сае))/iu,
+  );
+  add(
+    "МКЭ",
+    "Метод конечных элементов — способ рассчитать поведение сложной конструкции, разделив её на небольшие части. Например, так находят места повышенных напряжений вокруг отверстия в детали.",
+    ["МКЭ", "эм ка э", "метод конечных элементов"],
+  );
+  add(
+    "ДВС",
+    "Двигатель внутреннего сгорания — двигатель, в котором топливо сгорает внутри рабочей камеры. Например, в автомобильном двигателе расширяющиеся газы толкают поршень.",
+    ["ДВС", "дэ вэ эс"],
   );
   const cad =
     "Computer-Aided Design — автоматизированное проектирование с помощью компьютера. Например, инженер строит модель корпуса и получает по ней чертёж с размерами.";
@@ -372,6 +405,14 @@ export function glossary(dictionary: string) {
   }
   const standard = compile(map);
   const hints = technicalHints(map);
+  // Also handle dictionaries saved before these inflections were supported.
+  const solid = map.get("солид");
+  if (solid?.name === "SOLID")
+    for (const base of ["солид", "solid"])
+      for (const ending of ["а", "у", "ом", "е"]) {
+        const alias = base + ending;
+        if (!hints.has(alias)) hints.set(alias, solid);
+      }
   const local = compile(hints);
   let method: ReturnType<typeof compile> | undefined;
   let probableMethod: ReturnType<typeof compile> | undefined;
@@ -488,7 +529,10 @@ function compile(map: Map<string, Item>) {
         found.get("RICE")?.description === riceDefinition ||
         found.get("RPA")?.expands === true ||
         found.get("CAD")?.expands === true ||
-        found.get("CAPP")?.expands === true,
+        found.get("CAPP")?.expands === true ||
+        found.get("CAE")?.expands === true ||
+        found.get("МКЭ")?.expands === true ||
+        found.get("ДВС")?.expands === true,
     };
   }
   function explain(

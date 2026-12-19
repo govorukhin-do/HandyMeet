@@ -370,7 +370,6 @@
 }
 .hm-term-actions {
   display: flex;
-  justify-content: space-between;
   padding: 0 6px 2px;
   flex: none;
 }
@@ -409,9 +408,6 @@
 }
 .hm-focus-card:has(.hm-term-actions) .hm-focus-body {
   margin-bottom: 0;
-}
-.hm-focus-known {
-  margin-inline-start: auto;
 }
 .hm-focus-tools strong {
   min-width: 0;

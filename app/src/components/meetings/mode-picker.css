@@ -317,22 +317,6 @@
   }
 }
 
-.hm-familiar summary {
-  cursor: pointer;
-  font-size: 14px;
-  padding-block: 6px;
-}
-.hm-familiar button {
-  cursor: pointer;
-  border-radius: 12px;
-  background: var(--color-wash);
-  font-size: 14px;
-  padding: 6px 10px;
-  margin: 3px;
-  overflow-wrap: anywhere;
-  max-width: 100%;
-}
-
 .hm-summary-route {
   display: flex;
   align-items: center;

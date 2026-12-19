@@ -95,7 +95,7 @@ const state = (globalThis.sim = {
         if(method==='meeting_set_summary_focus'){if(args.meetingId!==42)throw Error('Wrong meeting');sim.summaryFocus=args.focus;return;}
         if(method==='meeting_get_shortcuts')return false;
         if(method==='meeting_wake_panel'){sim.minimized=false;sim.wakes=(sim.wakes??0)+1;return;}
-        if(method==='detect_terms')return [];
+        if(method==='detect_terms'){sim.detectCount=(sim.detectCount??0)+1;return [];}
         if(method==='meeting_get_assistant')return sim.cloud;
         if(method==='meeting_set_assistant'){sim.automatic=args.automaticCodex;sim.audio=false;return sim.cloud=args.useCodex;}
         if(method==='meeting_audio_permission')return null;
@@ -589,9 +589,11 @@ const state = (globalThis.sim = {
     await click(".hm-focus-fresh .hm-focus-dismiss");
     assert.equal(focus().dataset.split, "false");
     state.answer = "[SKIP]";
-    await say(7, "Что означает кэд?", "microphone");
+    await say(7, "Что означает кэд?", "system");
+    await say(8, "Что такое SOLID?", "microphone");
     assert.ok(!document.querySelector(".hm-focus-fresh article"));
     await click(".hm-focus-enable");
+    assert.doesNotMatch(find(".hm-focus-fresh").textContent, /SOLID/);
     assert.match(
       find(".hm-focus-fresh").textContent,
       /CAD.*Computer-Aided Design/s,
@@ -759,9 +761,9 @@ const state = (globalThis.sim = {
           utterance: {
             id: 13,
             meeting_id: 42,
-            source: "microphone",
-            speaker_id: "me",
-            speaker_name: "Я",
+            source: "system",
+            speaker_id: "guest",
+            speaker_name: "Олег",
             start_ms: 1250,
             end_ms: 4000,
             text: process.env.HANDYMEET_TEST_WAV_RESULT
@@ -779,6 +781,8 @@ const state = (globalThis.sim = {
   assert.equal(state.journal.filter((x) => x.kind === "transcript").length, 1);
   assert.equal(state.journal.filter((x) => x.kind === "result").length, 1);
   assert.match(find(".hm-focus-fresh").textContent, /Webhook/);
+  assert.ok(!document.querySelector('.hm-focus-known, [aria-label="Уже знаю"]'));
+  assert.doesNotMatch(focus().textContent, /Уже знаю/);
   checkAction(".hm-focus-pin");
   checkAction(".hm-focus-dismiss");
   await turn(() => find(".hm-focus-pin").click());
@@ -813,11 +817,11 @@ const state = (globalThis.sim = {
     "эм ви пи",
   ];
   for (const [i, text] of terms.entries())
-    await say(14 + i, text, i % 2 ? "system" : "microphone");
+    await say(14 + i, text, "system");
   assert.equal(document.querySelectorAll(".hm-focus-turn").length, 10);
   assert.match(
     find(".hm-focus-turns").textContent,
-    /Олег.*бэклог.*Я.*эм ви пи/s,
+    /Олег.*бэклог.*Олег.*эм ви пи/s,
   );
   const feed = find(".hm-focus-turns");
   assert.match(feed.textContent, /вебхук.*ретеншн/s);
@@ -988,8 +992,8 @@ const state = (globalThis.sim = {
     });
   const searching = () => document.querySelector(".hm-focus-search");
   state.hold = true;
-  await say(25, "Что такое метод?", "microphone");
-  await say(26, "Шардинг.", "microphone");
+  await say(25, "Что такое метод?", "system");
+  await say(26, "Шардинг.", "system");
   assert.ok(!searching(), searching()?.textContent);
   await wait(330);
   const slot = find(".hm-lookup-slot");
@@ -1018,20 +1022,15 @@ const state = (globalThis.sim = {
   assert.match(find(".hm-focus-fresh strong").textContent, /Шардинг/);
   if (!process.env.HANDYMEET_TEST_COPY) {
     for (const area of [".hm-focus-fresh", ".hm-focus-pinned"]) {
-      const known = find(area + ' button[aria-label="Уже знаю"]');
-      assert.equal(known.textContent.trim(), "Уже знаю");
-      assert.equal(known.querySelector("svg"), null);
+      assert.ok(!document.querySelector(area + " .hm-focus-known"));
+      assert.doesNotMatch(find(area).textContent, /Уже знаю/);
       assert.equal(
         find(area + " .hm-more").textContent.trim(),
         "Рассказать подробнее",
         "У каждой подсказки можно запросить пример",
       );
     }
-    await click('.hm-focus-fresh button[aria-label="Уже знаю"]');
-    assert.deepEqual(
-      JSON.parse(localStorage.getItem("handymeet.flows.v1")).familiar,
-      ["шардинг"],
-    );
+    await click(".hm-focus-fresh .hm-focus-dismiss");
     assert.doesNotMatch(focus().textContent, /Разделение данных/);
   }
   assert.doesNotMatch(find(".hm-focus-search").textContent, /шардинг/i);
@@ -1057,8 +1056,8 @@ const state = (globalThis.sim = {
           .replace(/^\uFEFF/, ""),
       ).text
     : "Объясни метод Солид?";
-  await say(28, solidQuestion, "microphone");
-  await say(29, "Как расшифровывается каждая буква?", "microphone");
+  await say(28, solidQuestion, "system");
+  await say(29, "Как расшифровывается каждая буква?", "system");
   assert.match(find(".hm-focus-fresh").textContent, /SOLID/);
   assert.match(find(".hm-focus-fresh").textContent, /Liskov/i);
   if (process.env.HANDYMEET_TEST_RICE) {
@@ -1067,10 +1066,10 @@ const state = (globalThis.sim = {
         .readFileSync(process.env.HANDYMEET_TEST_RICE, "utf8")
         .replace(/^\uFEFF/, ""),
     );
-    await say(30, recognized.text, "microphone");
+    await say(30, recognized.text, "system");
   } else {
-    await say(30, "Что такое метод?", "microphone");
-    await say(31, "Райс.", "microphone");
+    await say(30, "Что такое метод?", "system");
+    await say(31, "Райс.", "system");
   }
   assert.match(find(".hm-focus-fresh").textContent, /RICE.*Reach.*Effort/s);
   assert.doesNotMatch(find(".hm-focus-fresh").textContent, /Метод —/);
@@ -1091,18 +1090,12 @@ const state = (globalThis.sim = {
   assert.equal(state.automatic, false);
   if (!process.env.HANDYMEET_TEST_COPY) {
     await click(".hm-assistant-toggle");
-    await click(".hm-familiar summary");
-    assert.match(find(".hm-familiar button").textContent, /шардинг/i);
-    await click(".hm-familiar button");
-    assert.deepEqual(
-      JSON.parse(localStorage.getItem("handymeet.flows.v1")).familiar,
-      [],
-    );
-    assert.equal(document.querySelector(".hm-familiar"), null);
+    assert.ok(!document.querySelector(".hm-familiar"));
+    assert.doesNotMatch(find(".hm-assistant-options").textContent, /Уже знаю/);
     await click(".hm-assistant-toggle");
   }
   await reopen();
-  await say(33, "Что означает кэд?", "microphone");
+  await say(33, "Что означает кэд?", "system");
   assert.match(
     find(".hm-focus-fresh").textContent,
     /CAD.*Computer-Aided Design/s,
@@ -1217,6 +1210,45 @@ const state = (globalThis.sim = {
     await click(".hm-example-dismiss");
     assert.equal(state.ends, 0);
     state.hold = false;
+
+    // Микрофон остаётся в расшифровке. Термин и пример вызываются только вручную.
+    const beforeSelf = state.requests.length;
+    const beforeDetect = state.detectCount;
+    const beforeRecheck = state.recheck;
+    const resultCount = () => state.journal.filter((x) => x.kind === "result").length;
+    const beforeCards = resultCount();
+    await say(34, "Что такое SOLID?", "microphone");
+    await say(35, "Что такое балансировка?", "microphone");
+    assert.equal(state.requests.length, beforeSelf);
+    assert.equal(state.detectCount, beforeDetect);
+    assert.equal(state.recheck, beforeRecheck);
+    assert.equal(resultCount(), beforeCards);
+    assert.match(find(".hm-focus-turns").textContent, /Олег.*Я.*балансировка/s);
+    await turn(() => {
+      const range = document.createRange();
+      range.setStart(find('.hm-turn-preview [data-line-id="33"]').firstChild, 10);
+      range.setEnd(find('.hm-turn-preview [data-line-id="34"]').firstChild, 15);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new window.Event("selectionchange"));
+    });
+    assert.match(find(".hm-search-selection").title, /кэд.*SOLID/s);
+    assert.ok(find(".hm-find-example"));
+    const self = find('.hm-turn-preview [data-line-id="35"]');
+    await selectWord(self, "балансировка");
+    state.answer = "Балансировка — распределение запросов.";
+    await click(".hm-search-selection");
+    assert.equal(state.requests.length, beforeSelf + 1);
+    assert.equal(state.recheck.utteranceId, 35);
+    assert.equal(state.recheck.manual, true);
+    assert.match(find(".hm-focus-fresh").textContent, /распределение запросов/);
+    await selectWord(self, "балансировка");
+    state.answer = "Пример распределения.";
+    await click(".hm-find-example");
+    assert.equal(state.requests.length, beforeSelf + 2);
+    assert.match(find(".hm-example-result").textContent, /Пример распределения/);
+    await click(".hm-example-dismiss");
   }
   await stopInOverlay();
   assert.equal(state.ends, 1);
@@ -1256,7 +1288,7 @@ const state = (globalThis.sim = {
   await turn(() => root.unmount());
   assert.equal(state.listeners.size, 0);
   console.log(
-    "PASS React: RICE, stable tabs, scenario settings and summary focus, reserved progress, SOLID, loading, error, always on top, compact entry, 10 hints, pins, dismiss, last two turns, exit, resume, Escape, notes and cleanup",
+    "PASS React: RICE, stable tabs, scenario settings and summary focus, reserved progress, SOLID, loading, error, always on top, compact entry, 10 hints, pins, dismiss, both speakers, manual microphone lookup, exit, resume, Escape, notes and cleanup",
   );
   window.close();
 })()
